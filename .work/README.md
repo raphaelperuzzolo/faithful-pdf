@@ -1,9 +1,11 @@
 # .work
 
-Pasta de **temporários e gerados**: lotes de render, sheets, medidas, exports
-de teste. Está no `.gitignore` — pode apagar o conteúdo a qualquer momento.
+Gerados e rascunhos (gitignored). Pode apagar o conteúdo a qualquer momento.
 
 ```bash
-python scripts/render.py 1 6 .work/lote-01-06.pdf
-python scripts/sheets.py 1 6 .work/sheets/
+python scripts/render.py 1 30 .work/piloto.pdf
 ```
+
+Quem gera crop/PDF de teste/log apaga no mesmo turno — não há skill nem comando
+de limpeza para o usuário. Conserve só o artefato pedido (`piloto.pdf`, lotes)
+e audits JSON ainda úteis. `assemble.py` já remove o miolo temporário.

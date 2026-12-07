@@ -1,21 +1,27 @@
 # Checklist de revisão
 
+Critérios alinhados a `fidelidade-diagramacao.md` (mesmos alvos, forma de checagem).
+
 ## Por lote
 - [ ] `audit_trans.py` do lote sem `en_sobrando` / `forma_errada` / `numero` / `conflito` (pendentes só se ainda não traduziu).
-- [ ] O relatório de render não tem `EMERGENCIA FALHOU`.
+- [ ] O relatório de render está limpo de `EMERGENCIA FALHOU`.
 - [ ] Cada `NÃO COUBE` e cada escala ≤ 0,84 foi olhado em zoom ou encurtado.
 - [ ] Os termos novos entraram no glossário (com `fonte:` / `não usar:` se couber).
-- [ ] Cada povo/lugar do glossário aparece numa só forma PT (sem “X das Terras Ermas” num parágrafo e só “X” noutro).
+- [ ] Cada povo/lugar do glossário aparece numa só forma PT (ex.: qualificativo completo de forma consistente no corpo).
 
 ## Varredura final (miniaturas)
-- [ ] Nenhum texto fora das margens ou entre páginas (sobras soltas na lateral).
-- [ ] Nenhuma sobreposição em tabelas: o texto de uma linha não pode invadir a de baixo nem a coluna de números.
-- [ ] Os títulos de abertura de capítulo e as citações estão completos.
-- [ ] Elementos centrados no original (título no meio da página, citação, rótulo no meio da coluna) continuam no mesmo eixo após o PT (`audit_flow` sem `center drift` > 6).
-- [ ] Os parágrafos com capitular não cobrem a letra decorativa.
-- [ ] As fichas de criatura têm rótulos centrados e valores intactos.
-- [ ] Os cabeços e números de página estão corretos.
-- [ ] As páginas sem texto (arte inteira, mapas) estão intactas.
+- [ ] Texto dentro das margens e das páginas certas.
+- [ ] Tabelas: cada linha e a coluna de números no próprio retângulo.
+- [ ] **Títulos / citações completos:** cada linha display do EN tem ink PT na mesma faixa (abertura de capítulo, atribuição, cabeçalho entre filetes).
+- [ ] **Letterspace:** vão entre palavras > vão entre letras; PT com 2 espaços na fronteira (`A  T E R R A  E N T R E`).
+- [ ] **Eixo:** o que era centrado no EN (página, coluna, box, faixa entre filetes) permanece no mesmo eixo no PT — títulos Apothecary/display insetos nos filetes inclusive.
+- [ ] **Silhueta:** prosa que contorna arte irregular mantém o contorno medido.
+- [ ] **Capitular:** resto da palavra à direita da letra ornamentada; linhas sob a letra na largura cheia do bloco.
+- [ ] **Versalete:** rótulos que o livro desenha em small caps (`Landscape.` → `Paisagem.`) saem em small caps no PT — `smallcaps` / `smallcaps_fonts` (CaptionBold e Bold são prefixos distintos).
+- [ ] **Sumário:** números à direita da coluna, leaders no vão; hierarquia e colunas iguais ao EN.
+- [ ] Fichas: rótulos centrados no eixo da ficha; valores intactos.
+- [ ] Cabeços e números de página corretos.
+- [ ] Páginas só de arte/mapa intactas.
 
 ## Entrega
 - [ ] `audit_trans.py` no intervalo completo sem erros duros; JSON em `.work/audit-trans-final.json`.

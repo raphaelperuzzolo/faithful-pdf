@@ -21,7 +21,7 @@ Neste documento, `$SK` é a pasta desta skill (raiz do repositório).
 | Caminho | Commit? | Função |
 |---|---|---|
 | `scripts/` | sim | pipeline (`extract`, `render`, `assemble`, `audit_trans`, `audit_flow`, …) |
-| `references/` | sim | formatos, checklist QA, glossários de exemplo |
+| `references/` | sim | formatos, checklist QA, glossários de exemplo, fidelidade de diagramação |
 | `templates/` | sim | `project.json` / glossário em branco para novos livros |
 | `workspaces/<livro>/` | **não** | projeto de um livro (PDF, fontes, `trans/`, `entrega/`) |
 | `.work/` | **não** | rascunhos, lotes temporários, medidas, sheets — pode apagar |
@@ -35,8 +35,21 @@ export PYTHONUTF8=1
 python "$SK/scripts/extract.py" 1 20 --quiet
 ```
 
-Intermediários de render/assemble vão para tempfile ou `.work/` — nunca commitar
-PDF de entrega, fontes proprietárias nem o PDF-fonte (direitos autorais).
+Intermediários de render/assemble vão para tempfile ou `.work/` — PDF de entrega,
+fontes proprietárias e PDF-fonte ficam fora do commit (direitos autorais).
+
+### Temporários — higiene do agente (não é passo do usuário)
+
+Quem cria o arquivo temporário **apaga no mesmo turno** depois de usar (crop de
+QA, PDF de 1 página, log, fonte embutida extraída, scrape). O usuário não invoca
+nada.
+
+| Manter | Apagar no mesmo turno após uso |
+|---|---|
+| `.work/piloto.pdf`, `.work/lote-*.pdf` pedidos, `entrega/*.pdf` | `qa-*`, `*-show`, `pNNN-check.pdf`, logs, dumps `.cff`, cópia EN só para zoom |
+| `audit-trans-*.json` ainda úteis no lote | o resto de debug |
+
+Scripts: `tempfile` + `os.remove` (como `assemble.py` no miolo).
 
 ## 1. Parâmetros do projeto
 
@@ -50,7 +63,8 @@ PDF de entrega, fontes proprietárias nem o PDF-fonte (direitos autorais).
 | `pages` | sim | `[primeira, última]` páginas do pipeline |
 | `hyphen_lang` | não | pyphen (padrão `pt_BR`) |
 | `front_pdf` | não | PDF de capa/créditos na frente |
-| `smallcaps` | não | chaves `fonte\|tamanho\|cor` em versalete |
+| `smallcaps` | não | chaves `fonte\|tamanho\|cor` em versalete (rótulos inline inclusive) |
+| `smallcaps_fonts` | não | prefixos de fonte em versalete (ex. `AdobeKis-CaptionBold`) — cobre todos os tamanhos/cores |
 | `bullet_key` | não | estilo reserva para bullets |
 | `keep_fonts` | não | fontes que nunca se traduzem |
 | `side_margin`, `bottom_margin` | não | limites de emergência (padrão 45 / 55) |
@@ -62,9 +76,8 @@ Modelo: `templates/exemplo-project.json` e `references/exemplo-project.json`.
 
 1. **PDF original** com camada de texto (scan puro → OCR, fidelidade cai).
 2. **Fontes do livro** — `fonts_check.py`; faltando itálica → `oblique.py`.
-   Prefira arquivos cujo **nome PostScript** bata com o PDF original. Evite TTFs
-   genéricos (`NewBaskerville` sem Std): Affinity/Windows podem substituir por
-   variante sem glifos PT.
+   Prefira arquivos cujo **nome PostScript** bata com o PDF original. TTFs
+   genéricos (`NewBaskerville` sem Std) podem perder glifos PT sob Affinity/Windows.
 3. **Idioma e finalidade** — uso pessoal de livros que o usuário possui.
 4. **Glossário** do projeto (`glossario.md`) manda sobre exemplos da skill.
    Uma forma PT por termo EN no **corpo**; em **títulos Aniron** de 2 linhas,
@@ -77,7 +90,7 @@ Modelo: `templates/exemplo-project.json` e `references/exemplo-project.json`.
 ## 3. Modelo de atuação
 
 Ciclos curtos. Ordem fixa por lote: **traduzir → `audit_trans` → render → `audit_flow`**.
-Não pular a conferência de texto; não montar entrega com erro duro em `audit_trans`.
+Conferir o texto antes de montar entrega; erros duros de `audit_trans` bloqueiam a entrega.
 
 Dois auditores (não confundir):
 
@@ -97,7 +110,8 @@ Bloqueios só — nível esperado antes de traduzir.
 cd "$BOOK_PROJECT" && python "$SK/scripts/extract.py" PRIMEIRA ULTIMA --quiet
 ```
 Windows: `python` (não `python -I`). Grava `data/pNNN.json` + `styles.json`.
-**Extraia uma vez** — reextrair muda ids e quebra `trans/`.
+**Extraia uma vez** — reextrair muda ids e quebra `trans/`. Depois do extract:
+completar `smallcaps` / `smallcaps_fonts` para rótulos que o livro desenha em versalete.
 
 ### Fase C — Piloto (~10 páginas)
 Páginas com prosa, tabela, ficha e abertura. Mesmo pipeline do lote (fase D),
@@ -113,6 +127,7 @@ python "$SK/scripts/audit_flow.py" A B "$SK/.work/piloto.pdf"
 
 Corrigir erros duros de `audit_trans` (`conflito`, `en_sobrando`, `forma_errada`,
 `numero`) **antes** de seguir. Avisos (`falta_pt`, `pendente`) olho humano.
+Conferir `references/fidelidade-diagramacao.md` + `checklist-qa.md` no piloto.
 
 ### Fase D — Lotes (~6 páginas)
 Repetir até cobrir `pages` do `project.json`:
@@ -156,16 +171,31 @@ fontes, e se `audit_trans`/`audit_flow` passaram.
 | `EMERGENCIA FALHOU` | corrigir uid e rerender |
 
 Encurtar: sinônimos → cortar redundância → abreviar só se o original abreviar →
-`uid#n`. Nunca remover regra/número/efeito.
+`uid#n`. Manter regra/número/efeito.
 
-## 5. Motor (depuração)
+## 5. Motor — fidelidade
 
 Unidade → vagas → refluxo/hifenização → fluxos por família → escala 1.00…0.70 →
-folga vertical → emergência. Arte fixa; `[[icon:N]]` inline; scrub C0; pares
-ornamentais; **centralização** de título/citação/rótulo no eixo do original;
-tracking via `lgap`; capitular = imagem + texto sem a 1ª letra.
+folga vertical → emergência. Arte fixa; `[[icon:N]]` inline; scrub C0; pares ornamentais.
+
+Contrato completo (vaga, eixo, silhueta, ink, uid display, letterspace, tracking,
+versalete, leaders): **`references/fidelidade-diagramacao.md`**. Ao depurar
+layout ou revisar QA, siga esse arquivo; o checklist só operacionaliza os mesmos
+alvos.
+
+Resumo dos alvos:
+
+- **Vaga / silhueta** — geometria medida por linha; bloco moldado por arte ou
+  capitular preserva `x0`/`x1` irregulares.
+- **Eixo** — centro = eixo EN (página, coluna ou linha/faixa entre filetes);
+  slot simétrico em torno do eixo.
+- **Ink** — redesenhar também unidades intactas cujo bbox cruza uma redação.
+- **Uid display** — um cabeçalho display curto por coluna/faixa.
+- **Letterspace / tracking** — 2 espaços na fronteira de palavra no letterspace;
+  rótulo com tracking → palavra contínua + `lgap`.
+- **Versalete / leaders** — listas no `project.json`; sumário com geometria fixa.
 
 ## 6. Limites
 
-Texto em curva/imagem não extrai; índices: títulos só; citações longas de
+Texto em curva/imagem fica no original; índices: títulos só; citações longas de
 terceiros = versão livre; nomes de entrega só `[A-Za-z0-9 ._ -]`.

@@ -17,8 +17,11 @@ p124u005: Um dia depois... <s k="s33">Saqueadores da Terra Parda</s> atravessara
 - Fontes listadas em `keep_fonts`.
 
 ## Casos especiais
-- **Capitular:** o original "his adventure..." (com o "T" como imagem) vira "ranscorre esta aventura...". A palavra traduzida precisa começar com a letra da capitular.
+- **Capitular:** o original "his adventure..." (com o "T" como imagem) vira "ranscorre esta aventura...": a unidade é o resto da palavra; a 1ª letra da tradução PT é a que a capitular cobre.
 - **Continuação entre páginas:** uma unidade que termina no meio da frase continua na unidade da página seguinte. Corte a tradução no ponto equivalente.
+- **Letterspace de título:** se o EN veio como `T H E  L A N D` (espaços entre letras; **dois** espaços entre palavras), o PT mantém o mesmo padrão (`A  T E R R A  E N T R E`). O render mede os vãos no ink EN.
+- **Rótulo com tracking** (extract tipo `C ha pt er 1:`): traduzir em palavra contínua (`Capítulo 1:`); o tracking/`lgap` cuida do vão.
+- **Cabeçalho display:** um uid por título curto em sua coluna/faixa. Se o `show.py` juntou dois títulos de colunas diferentes numa linha, separar no extract antes de traduzir.
 - **Unidade com várias linhas independentes** (linhas de tabela que a extração juntou): use uma linha por linha original.
   ```
   p147u007#0: Os Heróis-jogadores cometeram Delitos que somam 4 de Sombra ou mais

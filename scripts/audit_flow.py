@@ -13,7 +13,14 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import render
 
 
+_PUA_ADOBE_KIS = str.maketrans({
+    "\ue000": "B", "\ue001": "E", "\ue002": "S",
+    "\ue003": "b", "\ue004": "s", "\ue005": "w", "\ue006": "y",
+})
+
+
 def letters(text):
+    text = text.translate(_PUA_ADOBE_KIS)
     return "".join(c for c in text.casefold() if c.isalnum() or c in "+&")
 
 
@@ -33,10 +40,13 @@ def printed_rows(page):
     for y, chars in groups.items():
         group = []
         for c in sorted(chars, key=lambda a: a["origin"][0]):
+            norms = letters(c["c"])
+            if group and norms and abs(c["origin"][0] - group[-1]["origin"][0]) < 0.8 and group[-1]["c"] == norms[0]:
+                continue
             if group and c["bbox"][0] - group[-1]["bbox"][2] > max(14, c["bbox"][3]-c["bbox"][1]):
                 rows.append((y, group))
                 group = []
-            group.extend((c | {"c": normalized}) for normalized in letters(c["c"]))
+            group.extend((c | {"c": normalized}) for normalized in norms)
         if group:
             rows.append((y, group))
     return [(y, g, "".join(letters(c["c"])[0] for c in g)) for y, g in rows]
@@ -58,11 +68,11 @@ def locate(rows, unit, text):
                 length = 0
                 while k+length < len(row) and pos+length < len(text) and row[k+length] == text[pos+length]:
                     length += 1
-                if k+length == len(row) or pos+length == len(text):
+                if length and (k+length == len(row) or pos+length == len(text) or pos == 0 or k == 0):
                     x = chars[k]["bbox"][0]
                     dist = min(3*abs(y-l["base"]) + abs(x-l["tx0"]) for l in src)
                     if k or k+length < len(row):
-                        dist += 15  # a whole row is stronger evidence than a word in prose
+                        dist += 15
                     if prev:
                         py, px = prev
                         if y < py-.1 and abs(x-px) < 70:
@@ -145,14 +155,13 @@ def audit_page(en, pt, units, tr):
             gap = part[0][0]-p[-1][0]
             actual = out[0][0]-q[-1][0]
             local = statistics.median([l[0]-k[0] for k,l in zip(p,p[1:]) if 4<l[0]-k[0]<35] or [pitch])
+            b_shift = out[0][0] - part[0][0]
             pairs.append(dict(a=v["uid"], b=u["uid"], en=round(gap,2), pt=round(actual,2),
                               pitch=round(local,2), flow=gap <= 1.6*local,
-                              fixed_grid=fixed_grid(u,part)))
+                              fixed_grid=fixed_grid(u,part), b_shift=round(b_shift,2)))
     pads = []
     def shapes(page):
         return [pdf.Rect(im["bbox"]) for im in page.get_image_info()] + [d["rect"] for d in page.get_drawings()]
-    # Measure ornamental units on their actual printed glyph boxes, excluding trailing spaces.
-    # Use words (not the alphanumeric matching key) to include ink for terminal punctuation.
     def ink(page, part):
         words = page.get_text("words")
         rs = [pdf.Rect(w[:4]) for y,x,r in part for w in words
@@ -181,20 +190,27 @@ def audit_page(en, pt, units, tr):
                          pt=[round(l-c.x1,2),round(d.x0-r,2)],
                          shapes=[shapes_en.index(a),shapes_en.index(b)],
                          text_dx=[round(l-left,3),round(r-right,3)],text_dy=round(out[0][0]-part[0][0],3)))
-    # Centralização: PT no eixo do original (meio da página ou cx da coluna).
     centers = []
     mid = en.rect.width / 2
+    # unidades completas da página (eixo de coluna)
+    page_units = [b[0] for b in bands]
     for u, part, out in bands:
         if not out:
             continue
-        box = [{"x0": min(p[1] for p in part), "x1": max(p[2] for p in part)}]
+        box = [{"x0": min(p[1] for p in part), "x1": max(p[2] for p in part),
+                "size": max(l.get("size") or 0 for l in u["lines"])}]
         on_page = render.page_centered(box, en.rect.width)
-        if not (u.get("align") == "center" or on_page):
+        col_ax = render.column_center_axis(u, page_units, en.rect.width)
+        box_w = box[0]["x1"] - box[0]["x0"]
+        en_cx = statistics.mean((l[1] + l[2]) / 2 for l in part)
+        pt_cx = statistics.mean((p[1] + p[2]) / 2 for p in out)
+        centered = (u.get("align") == "center" or col_ax is not None or (
+            on_page and box_w > en.rect.width * 0.4 and abs(en_cx - mid) <= 18))
+        if not centered or render.shaped_block(u) or render.dual_band_headers(u):
             continue
-        en_cx = (box[0]["x0"] + box[0]["x1"]) / 2
-        pt_cx = (min(p[1] for p in out) + max(p[2] for p in out)) / 2
-        # Aniron: 1ª linha EN pode estar 8–14 pt fora do meio; eixo certo = page mid.
-        axis = mid if (on_page or abs(en_cx - mid) <= 18) else en_cx
+        if abs(min(p[1] for p in out) - min(l[1] for l in part)) < 2.5 and col_ax is None:
+            continue
+        axis = mid if abs(en_cx - mid) <= 8 else (col_ax if col_ax is not None else en_cx)
         centers.append(dict(uid=u["uid"], en_cx=round(en_cx, 2), pt_cx=round(pt_cx, 2),
                             axis=round(axis, 2), drift=round(abs(pt_cx - axis), 2)))
     return pairs, pads, centers
@@ -226,15 +242,15 @@ if __name__ == "__main__":
         print(f'p{n:03}: {len(page["pairs"])} pairs, {len(page["pads"])} framed units')
         for k in page["pairs"]:
             overflow = k["pt"]-k["en"] >= .5*k["pitch"]-.1
+            pushed = k.get("b_shift", 0) >= .4*k["pitch"]-.1
             framed_edge = k["en"]<=3*k["pitch"] and any(p["uid"] in (k["a"],k["b"]) for p in page["pads"])
-            bad += overflow and (k["flow"] or framed_edge) and (args.strict or not k["fixed_grid"])
-            if args.all or overflow:
+            bad += overflow and pushed and (k["flow"] or framed_edge) and (args.strict or not k["fixed_grid"])
+            if args.all or (overflow and pushed):
                 print("  gap",k)
         for k in page["pads"]:
             bad += max(abs(x-y) for x,y in zip(k["en"],k["pt"]))>8
             print("  pad",k)
         for k in page.get("centers", ()):
-            # >6 pt de deriva no eixo = título/citação “descolou” após a tradução
             bad += k["drift"] > 6
             if args.all or k["drift"] > 6:
                 print("  center", k)

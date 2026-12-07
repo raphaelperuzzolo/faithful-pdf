@@ -17,8 +17,15 @@ FAMILIES = tuple(C.get("families", []))
 FONTMAP = [tuple(x) for x in C.get("fontmap", [])]
 DEFAULT_FONT = C.get("default_font")
 SMALLCAPS = set(C.get("smallcaps", []))
+SMALLCAPS_FONTS = tuple(C.get("smallcaps_fonts", []))
 BULLET_KEY = C.get("bullet_key")
 KEEP = tuple(C.get("keep_fonts", []))
 LANG = C.get("hyphen_lang", "pt_BR")
 MARGIN = C.get("side_margin", 45)
 BOTTOM = C.get("bottom_margin", 55)
+
+def key_is_smallcaps(k):
+    if k in SMALLCAPS:
+        return True
+    font = k.split("|", 1)[0]
+    return any(font == p or font.startswith(p) for p in SMALLCAPS_FONTS)

@@ -116,6 +116,20 @@ def page_lines(page):
             L["lgap"] = round(statistics.median(gaps), 4)
         elif letter_pairs >= 2:
             L["lgap"] = 0.0
+        # Letterspace com vão de palavra maior (THE··LAND): grava 2 espaços no raw.
+        ink = [c for c in chars if (c.get("c") or "").strip()]
+        if len(ink) >= 4 and L["size"] >= 12:
+            spans = [ink[i + 1]["bbox"][0] - ink[i]["bbox"][2] for i in range(len(ink) - 1)]
+            if spans:
+                med = statistics.median(spans)
+                thr = max(med * 1.7, med + 4)
+                if any(sp > thr for sp in spans) and sum(1 for sp in spans if sp <= thr) >= 2:
+                    parts = [ink[0]["c"]]
+                    for i, sp in enumerate(spans):
+                        parts.append("  " if sp > thr else " ")
+                        parts.append(ink[i + 1]["c"])
+                    L["raw"] = "".join(parts)
+                    L["wgap"] = round(statistics.median([sp for sp in spans if sp > thr]), 4)
     cx = page.rect.width / 2
     def spanning(L): return L["x0"] < cx - 20 and L["x1"] > cx + 20
     sp = sorted([L for L in lines if spanning(L)], key=lambda L: L["base"])
@@ -192,11 +206,17 @@ def process(page, pno):
                 cl = cur["lines"][-1]
                 above = 0 < L["base"] - cl["base"] < 2.5 * L["size"] and abs(L["x0"] - cl["x0"]) < 60
                 fullw = is_full(U)
-                midsent = (last[-1:].isalpha() or last[-1:] in ",;—-\u00ad") and L["base"] < U["lines"][-1]["base"] - 5 \
-                          and fullw and not above
+                # Só cola continuação de frase (minúscula). Título display em
+                # outra coluna/y (NOTEWORTHY FOLK + STORIED LOCALES) não é midsent.
+                midsent = lower and (last[-1:].isalpha() or last[-1:] in ",;—-\u00ad") \
+                          and L["base"] < U["lines"][-1]["base"] - 5 and fullw and not above
                 follow = U is cur and 0 < L["base"] - U["lines"][-1]["base"] < 2.2 * L["size"] and \
                          abs(L["x0"] - (U["btext"] if U["bullet"] else U["lines"][-1]["x0"])) < 15
-                if lower or midsent or follow:
+                display = L["size"] >= 14 and len((L.get("raw") or "").strip()) <= 48
+                other_display = U["lines"][-1]["size"] >= 14 and len((U["lines"][-1].get("raw") or "").strip()) <= 48
+                if display and other_display:
+                    pass
+                elif lower or midsent or follow:
                     U["lines"].append(L); continue
         if start:
             cur = {"k": k, "lines": [L], "bullet": L["bullet"], "btext": L["tx0"]}
@@ -240,11 +260,17 @@ def process(page, pno):
         # viram “tofu” no editor. Mantém tab/LF/CR; remove o resto.
         text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
         text = re.sub(r'<s k="s\d+"></s>', "", text)
-        text = re.sub(r"\s+", " ", text).strip()
+        # Letterspace: raw já tem 2 espaços na fronteira de palavra — não colapsar.
+        _lines = u["lines"]
+        if any("wgap" in l for l in _lines) and "<s " not in text:
+            text = " ".join(l["raw"].replace("­", "").strip() for l in _lines)
+        else:
+            kept = text.replace("  ", "\x00")
+            text = re.sub(r"\s+", " ", kept).replace("\x00", "  ").strip()
         for _ in range(3):
             text = re.sub(r'<s k="(s\d+)">([^<]*)</s>(\s*)<s k="\1">', r'<s k="\1">\2\3', text)
         # alinhamento
-        ls = u["lines"]
+        ls = _lines
         x1max = max(l["x1"] for l in ls)
         align = "left"
         if len(ls) >= 2:
@@ -258,7 +284,6 @@ def process(page, pno):
                     max(l["x0"] for l in ls) - min(l["x0"] for l in ls) > 4:
                 align = "right"
             else:
-                # título/citação centrados na página (Aniron 2 linhas: 1ª ligeiramente fora do meio)
                 x0b = min(l["x0"] for l in ls); x1b = max(l["x1"] for l in ls)
                 mid = page.rect.width / 2
                 ocx = (x0b + x1b) / 2
@@ -266,6 +291,24 @@ def process(page, pno):
                         abs(ocx - mid) <= 10
                         or (any(abs(c - mid) <= 3.5 for c in cs) and abs(ocx - mid) <= 20)):
                     align = "center"
+                else:
+                    size0 = max(l.get("size") or 0 for l in ls)
+                    if size0 >= 14 and len(ls) <= 2:
+                        body_left = [ln["x0"] for other in units for ln in other["lines"]
+                                     if other is not u and len(other["lines"]) >= 2
+                                     and max(x.get("size") or 0 for x in other["lines"]) < 14
+                                     and abs(ln["base"] - ls[0]["base"]) < 420
+                                     and ((ln["x0"] < mid) == (ocx < mid))]
+                        body_right = [ln["x1"] for other in units for ln in other["lines"]
+                                      if other is not u and len(other["lines"]) >= 2
+                                      and max(x.get("size") or 0 for x in other["lines"]) < 14
+                                      and abs(ln["base"] - ls[0]["base"]) < 420
+                                      and ((ln["x0"] < mid) == (ocx < mid))
+                                      and (ln["x1"] - ln["x0"]) > 80]
+                        if body_left and body_right:
+                            cmid = (statistics.median(body_left) + statistics.median(body_right)) / 2
+                            if abs(ocx - cmid) <= 14 and x0b > statistics.median(body_left) + 6:
+                                align = "center"
         out.append({
             "uid": f"p{pno:03d}u{ui:03d}",
             "cls": sid(base_k), "key": base_k,
@@ -275,6 +318,7 @@ def process(page, pno):
                        "base": round(l["base"], 2), "size": l["size"], "raw": l["raw"].replace("­", ""),
                        **({"icons": l["icons"]} if "icons" in l else {}),
                        **({"lgap": l["lgap"]} if "lgap" in l else {}),
+                       **({"wgap": l["wgap"]} if "wgap" in l else {}),
                        "bboxes": [[round(v, 2) for v in bb] for bb in l["bboxes"]]} for l in ls],
         })
     return out

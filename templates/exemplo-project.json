@@ -28,6 +28,7 @@
   ],
   "default_font": "New Baskerville - Regular.ttf",
   "smallcaps": ["NewBaskervilleStd-Bold|6.75|a65148"],
+  "smallcaps_fonts": [],
   "bullet_key": "ZapfDingbatsStd|8.5|a65148",
   "keep_fonts": ["BaskOldFace", "OCRBStd"],
   "side_margin": 45,
