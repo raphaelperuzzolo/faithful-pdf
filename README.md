@@ -35,11 +35,13 @@ pip install pymupdf pyphen fonttools pypdf
 
 python scripts/extract.py 1 20 --quiet
 # escrever trans/p001.txt …
+python scripts/audit_trans.py 1 20   # glossário / números (texto)
 python scripts/render.py 1 20 .work/piloto.pdf
+python scripts/audit_flow.py 1 20 .work/piloto.pdf   # tipografia (layout)
 python scripts/assemble.py "workspaces/meu-livro/entrega/Livro - PT.pdf"
 ```
 
-Detalhes: [SKILL.md](SKILL.md).
+`audit_trans` confere se a tradução respeita o glossário; `audit_flow` confere se o PDF ficou no lugar certo. Detalhes: [SKILL.md](SKILL.md) e [references/auditoria-traducao.md](references/auditoria-traducao.md).
 
 ## Requisitos
 

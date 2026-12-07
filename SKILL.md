@@ -19,7 +19,7 @@ Neste documento, `$SK` é a pasta desta skill (raiz do repositório).
 
 | Caminho | Commit? | Função |
 |---|---|---|
-| `scripts/` | sim | pipeline (`extract`, `render`, `assemble`, `audit_flow`, …) |
+| `scripts/` | sim | pipeline (`extract`, `render`, `assemble`, `audit_trans`, `audit_flow`, …) |
 | `references/` | sim | formatos, checklist QA, glossários de exemplo |
 | `templates/` | sim | `project.json` / glossário em branco para novos livros |
 | `workspaces/<livro>/` | **não** | projeto de um livro (PDF, fontes, `trans/`, `entrega/`) |
@@ -68,6 +68,8 @@ Modelo: `templates/exemplo-project.json` e `references/exemplo-project.json`.
 4. **Glossário** do projeto (`glossario.md`) manda sobre exemplos da skill.
    Uma forma PT por termo EN no **corpo**; em **títulos Aniron** de 2 linhas,
    espelhar o qualificativo (`of wilderland` → segunda linha PT).
+   Hierarquia: **oficial/livro > glossário do projeto > SRD/aberto > fórum**.
+   Na nota: `fonte: …` e `não usar: variante`. Ver `references/auditoria-traducao.md`.
 5. **Páginas especiais** (capa, créditos, sumário) — combinar no início.
 6. **Libs:** `pip install pymupdf pyphen fonttools pypdf`.
 
@@ -76,8 +78,9 @@ Modelo: `templates/exemplo-project.json` e `references/exemplo-project.json`.
 Ciclos curtos e verificáveis.
 
 ### Fase A — Diagnóstico
-PDF, páginas, texto selecionável; `fonts_check.py`; `project.json` em
-`workspaces/<slug>/`. Bloqueios só.
+PDF, páginas, texto selecionável (scan puro → OCR, avisar fidelidade);
+`fonts_check.py`; `project.json` + `glossario.md` em `workspaces/<slug>/`.
+Bloqueios só — nível esperado antes de traduzir.
 
 ### Fase B — Extração
 ```
@@ -92,13 +95,17 @@ Texto, tabela, ficha, abertura. Validar fontes, glossário e tom.
 ### Fase D — Lotes (~6 páginas)
 1. `show.py A B --pendentes`
 2. `trans/pNNN.txt` (`references/formato-traducao.md`)
-3. `render.py A B .work/lote.pdf` (rascunho em `.work/`)
-4. Relatório (seção 4); unificar termos do glossário
+3. **Conferir texto** (antes do PDF): `audit_trans.py A B`
+   - Corrigir local o que der (`en_sobrando`, `forma_errada`, `numero`, glossário)
+   - Só o resto reescrever / mandar de novo à IA
+4. `render.py A B .work/lote.pdf` (rascunho em `.work/`)
+5. Relatório (seção 4); unificar termos do glossário
 
 ### Fase E — Revisão visual
 - `audit_flow.py` — vãos, ornamentos, `center` drift > 6 pt
 - `sheets.py` — miniaturas / zoom
 - `references/checklist-qa.md`
+- Se o lote mudou texto depois do render: `audit_trans.py` de novo
 
 ### Fase F — Entrega
 ```

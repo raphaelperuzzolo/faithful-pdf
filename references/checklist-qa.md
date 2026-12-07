@@ -1,9 +1,10 @@
 # Checklist de revisão
 
 ## Por lote
-- [ ] O relatório não tem `EMERGENCIA FALHOU`.
+- [ ] `audit_trans.py` do lote sem `en_sobrando` / `forma_errada` / `numero` / `conflito` (pendentes só se ainda não traduziu).
+- [ ] O relatório de render não tem `EMERGENCIA FALHOU`.
 - [ ] Cada `NÃO COUBE` e cada escala ≤ 0,84 foi olhado em zoom ou encurtado.
-- [ ] Os termos novos entraram no glossário.
+- [ ] Os termos novos entraram no glossário (com `fonte:` / `não usar:` se couber).
 - [ ] Cada povo/lugar do glossário aparece numa só forma PT (sem “X das Terras Ermas” num parágrafo e só “X” noutro).
 
 ## Varredura final (miniaturas)

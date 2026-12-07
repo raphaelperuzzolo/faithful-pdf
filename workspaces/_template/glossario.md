@@ -1,8 +1,10 @@
-# Glossário
+# Glossário — [Título] → PT-BR
 
-| EN | PT | Notas |
+Fonte: [oficial / aprovada pelo usuário]
+
+Hierarquia: **oficial/livro > este arquivo > SRD/aberto > fórum**.
+Nota: `fonte: …` · `não usar: variante`.
+
+| Original | Tradução | Observação |
 |---|---|---|
 | | | |
-
-Regras do projeto: uma forma PT por termo EN no corpo. Títulos de 2 linhas
-espelham o qualificativo do original.
