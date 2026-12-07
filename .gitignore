@@ -1,0 +1,41 @@
+# Projetos de livros e artefatos gerados (não versionar)
+workspaces/*
+!workspaces/README.md
+!workspaces/_template/
+!workspaces/_template/**
+
+.work/*
+!.work/README.md
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.env
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+.idea/
+.vscode/
+
+# PDFs, fontes e arquivos de editor de layout
+*.pdf
+!references/**/*.pdf
+*.ttf
+*.otf
+*.woff
+*.woff2
+*.af
+*.afdesign
+
+# Temporários locais
+*.tmp
+*.bak
+*~
+.cache/

@@ -1,0 +1,16 @@
+{
+  "source_pdf": "fonte.pdf",
+  "fonts_dir": "fonts",
+  "fontmap": [
+    ["NewBaskervilleStd-Italic", "NewBaskervilleStd-Italic.otf"],
+    ["NewBaskervilleStd-Bold", "NewBaskervilleStd-Bold.otf"],
+    ["NewBaskervilleStd-Roman", "NewBaskervilleStd-Roman.otf"],
+    ["Aniron-Bold", "Aniron-Bold.ttf"],
+    ["Aniron", "Aniron.ttf"]
+  ],
+  "default_font": "NewBaskervilleStd-Roman.otf",
+  "families": ["NewBaskerville", "Aniron"],
+  "pages": [1, 10],
+  "hyphen_lang": "pt_BR",
+  "output_title": "Titulo - PT"
+}

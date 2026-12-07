@@ -1,0 +1,293 @@
+"""Extrai parágrafos (unidades) por página, guardando cada linha original como 'vaga'.
+Uso: extract.py PRIMEIRA ULTIMA [--quiet]
+Grava data/pNNN.json e imprime 'uid: texto' para tradução."""
+import sys, json, os, re, statistics
+import pymupdf
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from conf import SRC, DATA, FAMILIES, KEEP
+import inline_art
+
+os.makedirs(DATA, exist_ok=True)
+STYLES_F = os.path.join(DATA, "styles.json")
+styles = json.load(open(STYLES_F, encoding="utf-8")) if os.path.exists(STYLES_F) else {}
+
+TERM = tuple(".!?:…”\"’)")
+
+def fname(s): return s["font"].split("+")[-1]
+
+def snap(sz):
+    for t in (round(sz * 2) / 2, round(sz * 4) / 4):
+        if abs(sz - t) <= 0.12: return t
+    return round(sz, 2)
+
+def skey(s): return f'{fname(s)}|{snap(s["size"])}|{s["color"]:06x}'
+
+def sid(k):
+    if k not in styles: styles[k] = f"s{len(styles)}"
+    return styles[k]
+
+def fam(f):
+    for p in FAMILIES:
+        if f.startswith(p): return p
+    return f
+
+def same_family(k1, k2):
+    f1, z1, c1 = k1.split("|"); f2, z2, c2 = k2.split("|")
+    return fam(f1) == fam(f2) and c1 == c2 and abs(float(z1) - float(z2)) < 0.6
+
+def same_style(k1, k2):
+    f1, z1, c1 = k1.split("|"); f2, z2, c2 = k2.split("|")
+    return f1 == f2 and c1 == c2 and abs(float(z1) - float(z2)) <= 0.07 * float(z1)
+
+def is_bullet_span(s): return fname(s).startswith("ZapfDingbats")
+
+def page_lines(page):
+    d = page.get_text("rawdict", flags=pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES)
+    paths = inline_art.paths_with_bounds(page)
+    claimed = set()
+    lines = []
+    for bi, b in enumerate(d["blocks"]):
+        if b["type"] != 0: continue
+        for l in b["lines"]:
+            if abs(l["dir"][1]) > 0.01 or l["dir"][0] < 0: continue
+            spans = [s for s in l["spans"] if s["chars"]]
+            for s in spans:
+                s["text"] = "".join(c["c"] for c in s["chars"])
+            vis_sp = [s for s in spans if s["text"].strip()]
+            if not vis_sp: continue
+            if all(fname(s).startswith(KEEP) for s in vis_sp): continue
+            spans = [s for s in spans if not fname(s).startswith(KEEP)]
+            if paths:
+                inline_art.find_gaps(spans, paths, claimed)
+            # divide a linha onde houver um vão grande (ex.: dois títulos lado a lado)
+            groups, g = [], []
+            for s_ in spans:
+                gap = s_["bbox"][0] - max(t["bbox"][2] for t in g) if g else 0
+                gtxt = "".join(t["text"] for t in g).strip()
+                small = len(gtxt) <= 22 and len(s_["text"].strip()) <= 22 and not any(is_bullet_span(t) for t in g)
+                if g and not s_.get("icon_before") and s_["text"].strip() and gtxt and ((gap > 5 and small) or gap > 25):
+                    groups.append(g); g = []
+                g.append(s_)
+            if g: groups.append(g)
+            if len(groups) > 1:
+                for g in groups:
+                    vs = [s_ for s_ in g if s_["text"].strip()]
+                    if not vs: continue
+                    x0 = min(s_["bbox"][0] for s_ in vs); x1 = max(s_["bbox"][2] for s_ in vs)
+                    y0 = min(s_["bbox"][1] for s_ in vs); y1 = max(s_["bbox"][3] for s_ in vs)
+                    lines.append({"block": (bi, x0), "spans": g, "base": vs[0]["origin"][1], "x0": x0, "x1": x1,
+                                  "bboxes": [[x0, y0, x1, y1]]})
+                continue
+            base = vis_sp[0]["origin"][1]
+            # junta pedaços da mesma linha visual
+            if lines and lines[-1]["block"] == bi and abs(lines[-1]["base"] - base) < 1.0 \
+               and l["bbox"][0] >= lines[-1]["x1"] - 3 and (l["bbox"][0] - lines[-1]["x1"] < 5 or
+                   (l["bbox"][0] - lines[-1]["x1"] < 25 and (len(lines[-1]["raw0"]) > 22 or lines[-1]["raw0"] in ("♦", "•")))):
+                L = lines[-1]; L["spans"] += spans; L["x1"] = max(L["x1"], l["bbox"][2])
+                L["bboxes"].append(list(l["bbox"])); continue
+            lines.append({"block": bi, "spans": spans, "base": base, "x0": l["bbox"][0], "x1": l["bbox"][2], "raw0": "".join(s_["text"] for s_ in spans).strip(),
+                          "bboxes": [list(l["bbox"])]})
+    for L in lines:
+        if paths and len(L["bboxes"]) > 1:  # pieces reunited on the same visual line
+            inline_art.find_gaps(L["spans"], paths, claimed)
+        cnt = {}
+        for s in L["spans"]:
+            if s["text"].strip() and not is_bullet_span(s):
+                k = skey(s); cnt[k] = cnt.get(k, 0) + len(s["text"])
+        L["k"] = max(cnt, key=cnt.get) if cnt else skey(L["spans"][0])
+        L["bullet"] = is_bullet_span(next(s for s in L["spans"] if s["text"].strip()))
+        txt = [s for s in L["spans"] if s["text"].strip() and not is_bullet_span(s)]
+        L["tx0"] = txt[0]["bbox"][0] if txt else L["x0"]
+        L["raw"] = "".join(s["text"] for s in L["spans"])
+        L["size"] = snap(max(s["size"] for s in L["spans"] if s["text"].strip()))
+        # folga visual entre glifos (não depende da métrica da fonte substituta).
+        # Caixas que se sobrepõem (Aniron etc.) → lgap=0 (sem tracking extra).
+        chars = [c for s in L["spans"] if not is_bullet_span(s) for c in s.get("chars", [])]
+        letter_pairs = 0
+        gaps = []
+        for a, b in zip(chars, chars[1:]):
+            if not (a.get("c") or "").strip() or not (b.get("c") or "").strip():
+                continue
+            letter_pairs += 1
+            g = b["bbox"][0] - a["bbox"][2]
+            if 0 <= g < L["size"] * 0.45:
+                gaps.append(g)
+        if len(gaps) >= 2:
+            L["lgap"] = round(statistics.median(gaps), 4)
+        elif letter_pairs >= 2:
+            L["lgap"] = 0.0
+    cx = page.rect.width / 2
+    def spanning(L): return L["x0"] < cx - 20 and L["x1"] > cx + 20
+    sp = sorted([L for L in lines if spanning(L)], key=lambda L: L["base"])
+    rest = [L for L in lines if not spanning(L)]
+    ordered, prev_y = [], -1e9
+    bounds = [L["base"] for L in sp] + [1e9]
+    si = 0
+    for bnd in bounds:
+        band = [L for L in rest if prev_y < L["base"] <= bnd]
+        for col in (0, 1):
+            ordered += sorted([L for L in band if (L["x0"] + L["x1"]) / 2 >= cx] if col else
+                              [L for L in band if (L["x0"] + L["x1"]) / 2 < cx], key=lambda L: (L["base"], L["x0"]))
+        if si < len(sp): ordered.append(sp[si]); si += 1
+        prev_y = bnd
+    return ordered
+
+def process(page, pno):
+    lines = page_lines(page)
+    # passo de linha típico por estilo
+    bystyle = {}
+    for a, b in zip(lines, lines[1:]):
+        if a["k"] == b["k"] and 0 < b["base"] - a["base"] < 3 * a["size"] and abs(a["x0"] - b["x0"]) < 30:
+            bystyle.setdefault(a["k"], []).append(round(b["base"] - a["base"], 2))
+    pitch = {k: statistics.median(v) for k, v in bystyle.items()}
+    for L in lines:
+        L["colr"] = max([m["x1"] for m in lines if abs(m["x0"] - L["x0"]) < 20 and abs(m["base"] - L["base"]) < 250] + [L["x1"]])
+    def is_full(u):
+        l_ = u["lines"][-1]
+        return l_["x1"] >= l_["colr"] - 3 and l_["colr"] - l_["x0"] > 60
+    units, last_by_class = [], {}
+    prev = None
+    for i, L in enumerate(lines):
+        k = L["k"]
+        nxt = lines[i + 1] if i + 1 < len(lines) else None
+        cur = units[-1] if units else None
+        start = True
+        if cur is not None and same_family(cur["k"], k):
+            P = cur["lines"][-1]
+            p = pitch.get(k, L["size"] * 1.4)
+            gap = L["base"] - P["base"]
+            column_jump = gap < 0 or abs(L["x0"] - P["x0"]) > 60
+            indent = (not column_jump) and L["tx0"] > P["tx0"] + 4 and not cur["bullet"] \
+                     and (nxt is None or L["tx0"] > nxt["tx0"] + 4 or abs(nxt["base"] - L["base"]) > 3 * p)
+            # parágrafo anterior terminou? (linha curta + pontuação)
+            prev_short = P["x1"] < max(l["x1"] for l in cur["lines"][-3:]) - 8 if len(cur["lines"]) > 1 else \
+                         P["raw"].rstrip().endswith(TERM)
+            ended = prev_short and P["raw"].rstrip().endswith(TERM) and not P["raw"].rstrip().endswith(("-", "­"))
+            cur_full = is_full(cur)
+            if L["bullet"]: start = True
+            elif abs(gap) < 1.5: start = True  # lado a lado na mesma linha (rótulos)
+            elif column_jump and not cur_full and not cur["bullet"]: start = True
+            elif cur["bullet"] and not column_jump and abs(L["tx0"] - cur["btext"]) < 3 and gap <= p * 1.3: start = False
+            elif cur["bullet"] and column_jump and not ended: start = False
+            elif indent: start = True
+            elif not column_jump and gap > p * 1.35: start = True
+            elif ended and (L["raw"].lstrip()[:1].isupper() or L["raw"].lstrip()[:1] in "“\"("): start = True
+            else: start = False
+        elif cur is not None and not L["bullet"]:
+            # volta a um estilo interrompido (ex.: texto corrido depois de um quadro ou em outra coluna)
+            def is_open(u):
+                r = u["lines"][-1]["raw"].rstrip()
+                return (not r.endswith(TERM)) or r.endswith((":", "-", "\u00ad"))
+            def has_fam(u):
+                return any(same_family(skey(sp_), k) for l_ in u["lines"] for sp_ in l_["spans"] if sp_["text"].strip() and not is_bullet_span(sp_))
+            def contin(u):
+                return u["bullet"] or is_full(u)
+            cands = [u for u in units[-10:] if has_fam(u) and is_open(u) and contin(u)]
+            def dist(u): return abs((u["btext"] if u["bullet"] else u["lines"][-1]["x0"]) - L["x0"])
+            U = min(reversed(cands), key=dist) if cands else None
+            if U is not None and dist(U) > 40: U = cands[-1]
+            if U is not None:
+                last = U["lines"][-1]["raw"].rstrip()
+                lower = L["raw"].lstrip()[:1].islower()
+                cl = cur["lines"][-1]
+                above = 0 < L["base"] - cl["base"] < 2.5 * L["size"] and abs(L["x0"] - cl["x0"]) < 60
+                fullw = is_full(U)
+                midsent = (last[-1:].isalpha() or last[-1:] in ",;—-\u00ad") and L["base"] < U["lines"][-1]["base"] - 5 \
+                          and fullw and not above
+                follow = U is cur and 0 < L["base"] - U["lines"][-1]["base"] < 2.2 * L["size"] and \
+                         abs(L["x0"] - (U["btext"] if U["bullet"] else U["lines"][-1]["x0"])) < 15
+                if lower or midsent or follow:
+                    U["lines"].append(L); continue
+        if start:
+            cur = {"k": k, "lines": [L], "bullet": L["bullet"], "btext": L["tx0"]}
+            units.append(cur)
+        else:
+            cur["lines"].append(L)
+        last_by_class[k] = cur
+    out = []
+    for ui, u in enumerate(units):
+        cnt = {}
+        for L in u["lines"]:
+            for sp_ in L["spans"]:
+                if sp_["text"].strip() and not is_bullet_span(sp_):
+                    kk = skey(sp_); cnt[kk] = cnt.get(kk, 0) + len(sp_["text"])
+        base_k = max(cnt, key=cnt.get) if cnt else u["k"]
+        text = ""
+        next_icon = 1
+        for L in u["lines"]:
+            next_icon += inline_art.mark_line(L, next_icon)
+            lt = ""
+            for s in L["spans"]:
+                if is_bullet_span(s): continue
+                t = s["text"]
+                kk = skey(s)
+                if not same_style(kk, base_k) and t.strip():
+                    lead = len(t) - len(t.lstrip()); trail = len(t) - len(t.rstrip())
+                    lt += t[:lead] + f'<s k="{sid(kk)}">{t.strip()}</s>' + (t[len(t) - trail:] if trail else "")
+                else:
+                    lt += t
+            if not text:
+                text = lt.strip()
+            elif text.endswith("­"):
+                text = text[:-1] + lt.strip()
+            elif text.endswith("-") and not text.endswith(" -"):
+                nx = lt.strip()
+                text = (text[:-1] if text[-2:-1].islower() and nx[:1].islower() else text) + nx
+            else:
+                text = text.rstrip() + " " + lt.strip()
+        text = text.replace("­", "")
+        # Códigos C0 do PDF (ex.: \x03 antes de STRENGTH) não são glifos reais —
+        # viram “tofu” no editor. Mantém tab/LF/CR; remove o resto.
+        text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+        text = re.sub(r'<s k="s\d+"></s>', "", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        for _ in range(3):
+            text = re.sub(r'<s k="(s\d+)">([^<]*)</s>(\s*)<s k="\1">', r'<s k="\1">\2\3', text)
+        # alinhamento
+        ls = u["lines"]
+        x1max = max(l["x1"] for l in ls)
+        align = "left"
+        if len(ls) >= 2:
+            full = [l for l in ls[:-1] if any(abs(l["x1"] - m["x1"]) < 2.5 for m in ls if m is not l)]
+            if len(full) >= max(1, 0.6 * (len(ls) - 1)): align = "justify"
+        if align == "left":
+            cs = [(l["x0"] + l["x1"]) / 2 for l in ls]
+            if len(ls) >= 2 and max(cs) - min(cs) < 3 and max(l["x0"] for l in ls) - min(l["x0"] for l in ls) > 4:
+                align = "center"
+            elif len(ls) >= 2 and max(l["x1"] for l in ls) - min(l["x1"] for l in ls) < 1.5 and \
+                    max(l["x0"] for l in ls) - min(l["x0"] for l in ls) > 4:
+                align = "right"
+            else:
+                # título/citação centrados na página (Aniron 2 linhas: 1ª ligeiramente fora do meio)
+                x0b = min(l["x0"] for l in ls); x1b = max(l["x1"] for l in ls)
+                mid = page.rect.width / 2
+                ocx = (x0b + x1b) / 2
+                if x1b - x0b < page.rect.width * 0.72 and (
+                        abs(ocx - mid) <= 10
+                        or (any(abs(c - mid) <= 3.5 for c in cs) and abs(ocx - mid) <= 20)):
+                    align = "center"
+        out.append({
+            "uid": f"p{pno:03d}u{ui:03d}",
+            "cls": sid(base_k), "key": base_k,
+            "text": text, "bullet": u["bullet"],
+            "align": align,
+            "lines": [{"x0": round(l["x0"], 2), "tx0": round(l["tx0"], 2), "x1": round(l["x1"], 2),
+                       "base": round(l["base"], 2), "size": l["size"], "raw": l["raw"].replace("­", ""),
+                       **({"icons": l["icons"]} if "icons" in l else {}),
+                       **({"lgap": l["lgap"]} if "lgap" in l else {}),
+                       "bboxes": [[round(v, 2) for v in bb] for bb in l["bboxes"]]} for l in ls],
+        })
+    return out
+
+if __name__ == "__main__":
+    a, b = int(sys.argv[1]), int(sys.argv[2])
+    quiet = "--quiet" in sys.argv
+    doc = pymupdf.open(SRC)
+    for pno in range(a, b + 1):
+        units = process(doc[pno - 1], pno)
+        json.dump(units, open(os.path.join(DATA, f"p{pno:03d}.json"), "w", encoding="utf-8"), ensure_ascii=False)
+        if not quiet:
+            print(f"#### PÁGINA {pno}")
+            for u in units:
+                print(f'{u["uid"]}: {u["text"]}')
+    json.dump(styles, open(STYLES_F, "w", encoding="utf-8"), indent=0)
