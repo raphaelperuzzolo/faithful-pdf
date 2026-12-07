@@ -2,9 +2,10 @@
 name: faithful-pdf
 description: >-
   Faithful PDF localization and reflow: translate books (RPG, manuals, illustrated
-  titles) while keeping art, frames, tables and line slots. Use when the user
-  sends a selectable-text PDF and asks for diagramação fiel, tradução diagramada,
-  reflow into original layout, or to continue such a project.
+  titles) while keeping art, frames, tables and line slots; glossary-aware
+  audit_trans before render, audit_flow after. Use when the user sends a
+  selectable-text PDF and asks for diagramação fiel, tradução diagramada, reflow
+  into original layout, or to continue such a project.
 ---
 
 # faithful-pdf
@@ -75,11 +76,20 @@ Modelo: `templates/exemplo-project.json` e `references/exemplo-project.json`.
 
 ## 3. Modelo de atuação
 
-Ciclos curtos e verificáveis.
+Ciclos curtos. Ordem fixa por lote: **traduzir → `audit_trans` → render → `audit_flow`**.
+Não pular a conferência de texto; não montar entrega com erro duro em `audit_trans`.
+
+Dois auditores (não confundir):
+
+| Script | O quê |
+|---|---|
+| `audit_trans.py` | Glossário, termo EN sobrando, forma proibida, números — ver `references/auditoria-traducao.md` |
+| `audit_flow.py` | Tipografia/posição no PDF (vãos, center drift) |
 
 ### Fase A — Diagnóstico
-PDF, páginas, texto selecionável (scan puro → OCR, avisar fidelidade);
-`fonts_check.py`; `project.json` + `glossario.md` em `workspaces/<slug>/`.
+1. PDF com texto selecionável? (scan puro → OCR; avisar fidelidade)
+2. `project.json` + `glossario.md` em `workspaces/<slug>/` (hierarquia e `fonte:` / `não usar:`)
+3. `python "$SK/scripts/fonts_check.py"`
 Bloqueios só — nível esperado antes de traduzir.
 
 ### Fase B — Extração
@@ -90,28 +100,50 @@ Windows: `python` (não `python -I`). Grava `data/pNNN.json` + `styles.json`.
 **Extraia uma vez** — reextrair muda ids e quebra `trans/`.
 
 ### Fase C — Piloto (~10 páginas)
-Texto, tabela, ficha, abertura. Validar fontes, glossário e tom.
+Páginas com prosa, tabela, ficha e abertura. Mesmo pipeline do lote (fase D),
+só que no piloto: validar fontes, tom e glossário antes de escalar.
+
+```
+python "$SK/scripts/show.py" A B --pendentes
+# escrever trans/pNNN.txt  →  references/formato-traducao.md
+python "$SK/scripts/audit_trans.py" A B --json "$SK/.work/audit-trans-piloto.json"
+python "$SK/scripts/render.py" A B "$SK/.work/piloto.pdf"
+python "$SK/scripts/audit_flow.py" A B "$SK/.work/piloto.pdf"
+```
+
+Corrigir erros duros de `audit_trans` (`conflito`, `en_sobrando`, `forma_errada`,
+`numero`) **antes** de seguir. Avisos (`falta_pt`, `pendente`) olho humano.
 
 ### Fase D — Lotes (~6 páginas)
-1. `show.py A B --pendentes`
-2. `trans/pNNN.txt` (`references/formato-traducao.md`)
-3. **Conferir texto** (antes do PDF): `audit_trans.py A B`
-   - Corrigir local o que der (`en_sobrando`, `forma_errada`, `numero`, glossário)
-   - Só o resto reescrever / mandar de novo à IA
-4. `render.py A B .work/lote.pdf` (rascunho em `.work/`)
-5. Relatório (seção 4); unificar termos do glossário
+Repetir até cobrir `pages` do `project.json`:
 
-### Fase E — Revisão visual
-- `audit_flow.py` — vãos, ornamentos, `center` drift > 6 pt
+1. `python "$SK/scripts/show.py" A B --pendentes`
+2. Escrever `trans/pNNN.txt` (`references/formato-traducao.md`)
+3. `python "$SK/scripts/audit_trans.py" A B`
+   - Corrigir local o que der (termo, número, glossário)
+   - Só o resto reescrever / mandar de novo à IA
+   - Rodar de novo até exit 0 nos erros duros
+4. `python "$SK/scripts/render.py" A B "$SK/.work/lote-A-B.pdf"`
+5. Relatório do render (seção 4); unificar termos novos no glossário
+6. `python "$SK/scripts/audit_flow.py" A B "$SK/.work/lote-A-B.pdf"`
+7. Se o texto mudou depois do render: `audit_trans` outra vez, depois rerender
+
+### Fase E — Revisão visual (livro ou bloco grande)
 - `sheets.py` — miniaturas / zoom
-- `references/checklist-qa.md`
-- Se o lote mudou texto depois do render: `audit_trans.py` de novo
+- `references/checklist-qa.md` (inclui gate de `audit_trans`)
+- `audit_flow` em páginas críticas (abertura, ficha, tabela densa)
+- Varredura final: `audit_trans.py` em **todas** as páginas do projeto
 
 ### Fase F — Entrega
+Só depois de `audit_trans` limpo (erros duros) no intervalo completo:
+
 ```
+python "$SK/scripts/audit_trans.py" PRIMEIRA ULTIMA --json "$SK/.work/audit-trans-final.json"
 python "$SK/scripts/assemble.py" "entrega/Titulo - IDIOMA.pdf"
 ```
-Miolo em tempfile (apagado). Resumo: o que ficou no original, escalas, fontes.
+
+Miolo em tempfile (apagado). Resumo ao usuário: o que ficou no original, escalas,
+fontes, e se `audit_trans`/`audit_flow` passaram.
 
 ## 4. Relatório do render
 

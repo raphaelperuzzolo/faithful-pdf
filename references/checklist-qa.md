@@ -18,6 +18,7 @@
 - [ ] As páginas sem texto (arte inteira, mapas) estão intactas.
 
 ## Entrega
+- [ ] `audit_trans.py` no intervalo completo sem erros duros; JSON em `.work/audit-trans-final.json`.
 - [ ] O total de páginas é igual ao original.
 - [ ] Os metadados de título estão preenchidos.
-- [ ] O resumo ao usuário cita as páginas com letra reduzida, o que ficou no original e as fontes substituídas.
+- [ ] O resumo ao usuário cita as páginas com letra reduzida, o que ficou no original, as fontes substituídas e o resultado de `audit_trans` / `audit_flow`.

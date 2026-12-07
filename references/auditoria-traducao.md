@@ -41,9 +41,19 @@ Na coluna de nota:
 
 Hierarquia (maior vence em conflito): **oficial/livro > glossário do projeto > SRD/aberto > fórum/pista**.
 
+## Onde entra no fluxo da skill
+
+Obrigatório em **piloto**, **cada lote** e **antes da entrega** (`SKILL.md` fases C–F):
+
+```
+traduzir (trans/) → audit_trans → render → audit_flow → (próximo lote)
+                                     ↘ assemble só com audit_trans limpo no livro todo
+```
+
 ## Loop verificar → corrigir
 
 1. Traduzir o lote (`trans/`).
 2. `audit_trans.py A B` — corrigir o que for local (termo, número) **sem** IA.
-3. Só o que restar mandar de novo à IA / reescrever.
+3. Só o que restar mandar de novo à IA / reescrever; repetir até exit 0 nos erros duros.
 4. `render.py` + `audit_flow.py` para a parte visual.
+5. Se o texto mudar depois, `audit_trans` de novo antes de considerar o lote fechado.
