@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from conf import SRC, W, FD, FAMILIES, FONTMAP, DEFAULT_FONT, SMALLCAPS, BULLET_KEY, LANG, MARGIN, BOTTOM, key_is_smallcaps
 import inline_art
 import flow_bands
+SC_FAKE = 0.8
 styles = json.load(open(W + "/data/styles.json", encoding="utf-8"))
 rev = {v: k for k, v in styles.items()}
 dic = pyphen.Pyphen(lang=LANG)
@@ -268,7 +269,8 @@ class Meas:
         f = font_for(k)
         ntr = max(0, len(t) - 1)
         if self.piece_sc(k):
-            return sum(f.text_length(ch, z * self.s * (1 if i == 0 or not ch.isalpha() else 0.8)) for i, ch in enumerate(t)) + self.tr * ntr
+            zz = z * self.s * SC_FAKE
+            return sum(f.text_length(ch, zz) for ch in t) + self.tr * ntr
         return f.text_length(t, z * self.s) + self.tr * ntr
     def word_w(self, w):
         return sum(self.piece_w(t, k) for t, k in w)
@@ -439,7 +441,10 @@ def build_slots(units, page_w):
                     axis = cx
                 w = l["x1"] - l["x0"]
                 room = min(axis - MARGIN, page_w - MARGIN - axis)
-                half = min(room, max(w * 0.85, 0.5 * w + 50, w + 36))
+                if _display and len(u["lines"]) > 1:
+                    half = min(room, w * 0.5 + 2)
+                else:
+                    half = min(room, max(w * 0.85, 0.5 * w + 50, w + 36))
                 s["left"] = axis - half
                 s["right"] = axis + half
             continue
@@ -504,44 +509,138 @@ def free_rects(page, units):
         if not r.contains(page.rect): occ.append(r)
     return occ
 
+def _table_cell_shape(u):
+    """Corpo curto de tabela (ganchos 1d12 etc.), sem olhar vizinhos."""
+    if u.get("pt") is None or u.get("framed") or u.get("bullet"):
+        return False
+    if u.get("align") not in ("left", "justify"):
+        return False
+    n = len(u.get("lines") or [])
+    if n < 1 or n > 5:
+        return False
+    return u["lines"][0]["size"] <= 12
+
+def _column_bases_below(u, units):
+    x0 = min(l["x0"] for l in u["lines"])
+    x1 = max(l["x1"] for l in u["lines"])
+    last = max(l["base"] for l in u["lines"])
+    return [l["base"] for v in units if v is not u for l in v["lines"]
+            if l["x1"] > x0 and l["x0"] < x1 and l["base"] > last + 2]
+
+def _interior_table_gap(u, units):
+    """Folga de faixa até o próximo item da coluna (não rodapé distante)."""
+    if not _table_cell_shape(u):
+        return False
+    p = u.get("pitch") or u["lines"][0]["size"] * 1.4
+    below = _column_bases_below(u, units)
+    if not below:
+        return False
+    gap = min(below) - max(l["base"] for l in u["lines"])
+    return 1.05 * p <= gap <= 5.5 * p
+
+def _table_predecessor(u, units):
+    """Unidade imediatamente acima na mesma coluna, se houver."""
+    if not _table_cell_shape(u):
+        return None
+    x0 = min(l["x0"] for l in u["lines"])
+    x1 = max(l["x1"] for l in u["lines"])
+    first = min(l["base"] for l in u["lines"])
+    best, best_base = None, None
+    for v in units:
+        if v is u or not _table_cell_shape(v):
+            continue
+        if max(l["x1"] for l in v["lines"]) <= x0 or min(l["x0"] for l in v["lines"]) >= x1:
+            continue
+        vlast = max(l["base"] for l in v["lines"])
+        if vlast >= first - 2:
+            continue
+        if best_base is None or vlast > best_base:
+            best, best_base = v, vlast
+    return best
+
+def compact_table_cell(u, units):
+    """Célula de tabela densa: interior com vizinho abaixo, ou última linha da coluna.
+
+    A última linha não tem vizinho de gancho (só rodapé/número de página fora da
+    coluna) — ainda assim herda a faixa se o predecessor for célula interior.
+    """
+    if _interior_table_gap(u, units):
+        return True
+    pred = _table_predecessor(u, units)
+    if pred is None or not _interior_table_gap(pred, units):
+        return False
+    p = u.get("pitch") or u["lines"][0]["size"] * 1.4
+    gap = min(l["base"] for l in u["lines"]) - max(l["base"] for l in pred["lines"])
+    return 1.05 * p <= gap <= 5.5 * p
+
+def extension_blocked(r, occ, table_band=False):
+    """Obstáculos à vaga extra. Em faixa de tabela, ignora só fill zebra — filetes bloqueiam."""
+    for o in occ:
+        if not r.intersects(o):
+            continue
+        if table_band:
+            if 2.5 < o.height <= 3.5 * max(r.height, 1) and o.width >= 0.85 * r.width:
+                continue
+            if o.height >= 6 * r.height and o.width >= 1.5 * r.width:
+                continue
+        return True
+    return False
+
 def add_extension(slots, units, occ, page_h):
-    """acrescenta até 2 linhas virtuais abaixo do fim de cada coluna de um fluxo, se houver espaço livre.
-    Não invade vão estrutural (gap EN > 1.6×pitch até o próximo bloco na coluna — boxes, títulos, arte)."""
+    """Acrescenta linhas virtuais abaixo do fim de um bloco quando há folga.
+
+    Prosa de coluna: evita vão estrutural (>1.6×pitch). Célula de tabela densa:
+    usa a folga da faixa **acima do filete** (e do próximo item); última linha
+    até o filete/ornamento inferior — nunca atravessar a linha da grade.
+    """
     out = []
     occ = list(occ)
     for i, s in enumerate(slots):
         out.append(s)
         nxt = slots[i + 1] if i + 1 < len(slots) else None
         u = units[s["u"]] if s["u"] is not None else None
-        if u is None or u.get("pt") is None or u.get("framed"): continue
+        if u is None or u.get("pt") is None or u.get("framed"):
+            continue
         size = u["lines"][0]["size"]
         p = u.get("pitch") or size * 1.4
         if nxt is not None and same_family(units[nxt["u"]]["key"], u["key"]) and linked(s, nxt, p, False):
             continue
+        table_band = compact_table_cell(u, units)
         below = [l["base"] for v in units if v is not u for l in v["lines"]
                  if l["x1"] > s["left"] and l["x0"] < s["right"] and l["base"] > s["base"] + 2]
         if below:
             gap = min(below) - s["base"]
-            if gap > 1.6 * p:
-                continue  # vão estrutural: extensão comeria padding de box/título
+            if not table_band and gap > 1.6 * p:
+                continue
         base = s["base"]
         limit = page_h - BOTTOM
-        # A faixa entre o fim da coluna e a próxima arte também é padding,
-        # mesmo que não haja um título extraído na borda do quadro.
-        edge = min((o.y0 for o in occ if s["base"] < o.y0 and o.x1 > s["left"] and o.x0 < s["right"]),
-                   default=limit)
-        if edge < limit - 0.5 * p:
-            continue
-        limit = min(edge, limit)  # filete do rodapé na borda da mancha, não um bloco interno
-        if below:
-            limit = min(limit, min(below) - 0.5 * p)
         above_ink = max(l["base"] - bb[1] for l in u["lines"] for bb in l["bboxes"])
         below_ink = max(bb[3] - l["base"] for l in u["lines"] for bb in l["bboxes"])
-        for k in range(2):
+        if table_band:
+            slot_w = max(1.0, s["right"] - s["left"])
+            seps = [o.y0 for o in occ
+                    if o.height <= 2.5 and o.width >= 0.6 * slot_w
+                    and o.y0 > s["base"] + 1 and o.x1 > s["left"] and o.x0 < s["right"]]
+            if seps:
+                limit = min(limit, min(seps) - below_ink - 0.15)
+            if below and (min(below) - s["base"]) <= 5.5 * p:
+                limit = min(limit, min(below) - 0.55 * p)
+        else:
+            edge = min((o.y0 for o in occ if s["base"] < o.y0 and o.x1 > s["left"] and o.x0 < s["right"]),
+                       default=limit)
+            if edge < limit - 0.5 * p:
+                continue
+            limit = min(edge, limit)
+            if below:
+                limit = min(limit, min(below) - 0.5 * p)
+        extra = 3 if table_band else 2
+        for _ in range(extra):
             base += p
             r = pymupdf.Rect(s["left"], base - above_ink, s["right"], base + below_ink)
-            if r.y1 > limit - 0.1 or any(r.intersects(o) for o in occ): break
-            out.append({"u": None, "after": s["u"], "fam": u["key"], "left": s["left"], "right": s["right"], "base": base, "full": False})
+            if r.y1 > limit - 0.1 or extension_blocked(r, occ, table_band):
+                break
+            out.append({"u": None, "after": s["u"], "fam": u["key"], "left": s["left"],
+                        "right": s["right"], "base": base, "full": False})
             occ.append(r)
     return out
 
@@ -607,6 +706,86 @@ def compact_line_bases(lines, pitch):
             s = dict(lines[j]["slot"])
             s["base"] -= dy
             lines[j]["slot"] = s
+
+_ink_extent_cache = {}
+
+def font_ink_extents(k, z):
+    """Mede acima/abaixo da baseline no TextWriter (ascender do File ≠ ink real)."""
+    key = (k, round(z, 2))
+    if key in _ink_extent_cache:
+        return _ink_extent_cache[key]
+    f = font_for(k)
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=80)
+    tw = pymupdf.TextWriter(page.rect)
+    base = 50.0
+    tw.append((20, base), "ÁHÓJgypq", font=f, fontsize=z)
+    tw.write_text(page)
+    above = below = 0.0
+    for b in page.get_text("rawdict")["blocks"]:
+        if b.get("type") != 0:
+            continue
+        for line in b["lines"]:
+            for s in line["spans"]:
+                for c in s.get("chars") or []:
+                    if not (c.get("c") or "").strip():
+                        continue
+                    above = max(above, base - c["bbox"][1])
+                    below = max(below, c["bbox"][3] - base)
+    doc.close()
+    if above < 0.5:
+        above = f.ascender * z
+    if below < 0.1:
+        below = abs(f.descender) * z
+    _ink_extent_cache[key] = (above, below)
+    return above, below
+
+def center_short_display(lines):
+    """Display EN com várias linhas: se o PT usou menos, centra na faixa vertical EN."""
+    groups = {}
+    for ln in lines:
+        groups.setdefault(ln["u"]["uid"], []).append(ln)
+    for lns in groups.values():
+        u = lns[0]["u"]
+        n_en = len(u.get("lines") or [])
+        if n_en < 2 or len(lns) >= n_en:
+            continue
+        if max(l.get("size") or 0 for l in u["lines"]) < 14:
+            continue
+        en_mid = (u["lines"][0]["base"] + u["lines"][-1]["base"]) / 2
+        pt_mid = (lns[0]["slot"]["base"] + lns[-1]["slot"]["base"]) / 2
+        dy = en_mid - pt_mid
+        if abs(dy) < 0.25:
+            continue
+        for ln in lns:
+            s = dict(ln["slot"])
+            s["base"] += dy
+            ln["slot"] = s
+
+def align_display_ink(lines):
+    """Alinha o centro óptico do display PT ao ink EN (faces substitutas diferem)."""
+    groups = {}
+    for ln in lines:
+        groups.setdefault(ln["u"]["uid"], []).append(ln)
+    for lns in groups.values():
+        u = lns[0]["u"]
+        if max(l.get("size") or 0 for l in u["lines"]) < 14:
+            continue
+        boxes = [bb for l in u["lines"] for bb in l.get("bboxes") or []]
+        if not boxes:
+            continue
+        en_mid = (min(bb[1] for bb in boxes) + max(bb[3] for bb in boxes)) / 2
+        z = kparts(u["key"])[0] * lns[0]["meas"].s
+        above, below = font_ink_extents(u["key"], z)
+        pt_mid = (min(ln["slot"]["base"] for ln in lns) - above
+                  + max(ln["slot"]["base"] for ln in lns) + below) / 2
+        dy = en_mid - pt_mid
+        if abs(dy) < 0.25:
+            continue
+        for ln in lns:
+            s = dict(ln["slot"])
+            s["base"] += dy
+            ln["slot"] = s
 
 def layout_flow(units, idxs, slots_all, scale, pitch, anyjump=False):
     sl = [s for s in slots_all if s["u"] in idxs or (s["u"] is None and s.get("after") in idxs)]
@@ -674,7 +853,9 @@ def layout_flow(units, idxs, slots_all, scale, pitch, anyjump=False):
                         if gap_kinds: gap_kinds.pop(0)
                     line.append(w); wsum += sp + ww; ws.pop(0)
                 else:
-                    h = hyph_split(w, meas, avail - wsum - sp)
+                    h = None
+                    if max(l.get("size") or 0 for l in u["lines"]) < 14:
+                        h = hyph_split(w, meas, avail - wsum - sp)
                     if h:
                         if line:
                             line_gaps.append(gkind)
@@ -699,6 +880,8 @@ def layout_flow(units, idxs, slots_all, scale, pitch, anyjump=False):
     for ln in out:
         if ln["wsum"] > ln["avail"] + 1.5: return None
     compact_line_bases(out, pitch)
+    center_short_display(out)
+    align_display_ink(out)
     return out
 
 def emergency(units, i, slots, pitch):
@@ -778,10 +961,8 @@ def frame_offsets(lines, frames):
 
 def append_piece(tw, f, x, y, t, z, meas, k, wi=0):
     if meas.piece_sc(k):
+        zz = z * meas.s * SC_FAKE
         for ci, ch in enumerate(t):
-            zz = z * meas.s * (1 if (ci == 0 and wi == 0) or not ch.isalpha() else 0.8)
-            if ci == 0 and wi > 0:
-                zz = z * meas.s
             tw.append((x, y), ch, font=f, fontsize=zz)
             x += f.text_length(ch, zz)
             if ci < len(t) - 1:
@@ -1117,9 +1298,12 @@ def render_page(page, units, trans, report):
         SC = (1, .98, .96, .94, .92, .90, .88, .86, .84, .82, .80, .77, .74, .70)
 
         def fit(group, sc, anyjump=False):
-            # Mesma escala: testar as vagas do original ANTES de alongar uma
-            # coluna. A extensão não deve antecipar texto da coluna seguinte.
-            for pool in (original, slots):
+            # Prosa: vagas originais antes da extensão (não antecipar a coluna
+            # seguinte). Célula de tabela: preferir a faixa estendida na mesma
+            # escala — senão a escada SC encolhe a última linha sem usar a banda.
+            table = any(compact_table_cell(units[i], units) for i in group)
+            pools = (slots, original) if table else (original, slots)
+            for pool in pools:
                 result = layout_flow(units, group, pool, sc, pitch, anyjump=anyjump)
                 if result is not None: return result
             return None

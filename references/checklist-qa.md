@@ -5,7 +5,7 @@ Critérios alinhados a `fidelidade-diagramacao.md` (mesmos alvos, forma de checa
 ## Por lote
 - [ ] `audit_trans.py` do lote sem `en_sobrando` / `forma_errada` / `numero` / `conflito` (pendentes só se ainda não traduziu).
 - [ ] O relatório de render está limpo de `EMERGENCIA FALHOU`.
-- [ ] Cada `NÃO COUBE` e cada escala ≤ 0,84 foi olhado em zoom ou encurtado.
+- [ ] Cada `NÃO COUBE` e cada escala ≤ 0,90 foi olhado em zoom; em tabelas/ganchos, preferir o mesmo corpo tipográfico da coluna (faixa usada antes de encolher — inclusive a última linha de cada coluna).
 - [ ] Os termos novos entraram no glossário (com `fonte:` / `não usar:` se couber).
 - [ ] Cada povo/lugar do glossário aparece numa só forma PT (ex.: qualificativo completo de forma consistente no corpo).
 
@@ -17,7 +17,7 @@ Critérios alinhados a `fidelidade-diagramacao.md` (mesmos alvos, forma de checa
 - [ ] **Eixo:** o que era centrado no EN (página, coluna, box, faixa entre filetes) permanece no mesmo eixo no PT — títulos Apothecary/display insetos nos filetes inclusive.
 - [ ] **Silhueta:** prosa que contorna arte irregular mantém o contorno medido.
 - [ ] **Capitular:** resto da palavra à direita da letra ornamentada; linhas sob a letra na largura cheia do bloco.
-- [ ] **Versalete:** rótulos que o livro desenha em small caps (`Landscape.` → `Paisagem.`) saem em small caps no PT — `smallcaps` / `smallcaps_fonts` (CaptionBold e Bold são prefixos distintos).
+- [ ] **Versalete:** rótulos que o livro desenha em small caps (`Landscape.` / `Isolation.` → `Paisagem.` / `Isolamento.`) saem iguais entre si em versalete — `smallcaps` / `smallcaps_fonts` (CaptionBold e Bold são prefixos distintos); altura uniforme, sem inicial “gigante”.
 - [ ] **Sumário:** números à direita da coluna, leaders no vão; hierarquia e colunas iguais ao EN.
 - [ ] Fichas: rótulos centrados no eixo da ficha; valores intactos.
 - [ ] Cabeços e números de página corretos.

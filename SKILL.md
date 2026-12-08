@@ -164,14 +164,17 @@ fontes, e se `audit_trans`/`audit_flow` passaram.
 
 | Ocorrência | Ação |
 |---|---|
-| `escala 0.94–0.86` | aceitável |
-| `escala ≤ 0.84` | encurtar prosa; rótulos: nome completo |
+| `escala 0.98–0.96` | folga normal (tabela pode ter ganho linha na faixa) |
+| `escala 0.94–0.92` | aceitável; se for célula de tabela, preferir prosa mais densa |
+| `escala ≤ 0.90` | prosa mais densa nesse uid; rótulos: nome completo |
 | `escala … (fluxo)` | conferir ordem de leitura |
-| `NÃO COUBE` | encurtar/dividir; zoom |
+| `NÃO COUBE` | prosa mais densa / `#n`; zoom |
 | `EMERGENCIA FALHOU` | corrigir uid e rerender |
 
-Encurtar: sinônimos → cortar redundância → abreviar só se o original abreviar →
-`uid#n`. Manter regra/número/efeito.
+Encaixe (nesta ordem): **faixa vertical da célula** (também na última linha da
+coluna de ganchos/tabela) → escala leve → **prosa mais densa** (sinônimos curtos,
+menos hedgers) mantendo gancho, nomes, consequência e números. `uid#n` quando o
+extract misturou linhas.
 
 ## 5. Motor — fidelidade
 
