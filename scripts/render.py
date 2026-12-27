@@ -1140,15 +1140,25 @@ def build_slots(units, page_w, vlines=None, badges=None):
                 if vl is None:
                     continue
                 en_w = l["x1"] - l["x0"]
-                pad = 2.0 if (vr - vl) >= en_w + 4.0 else max(0.8, (vr - vl - en_w) / 2)
+                base_pad = 3.0 if (vr - vl) >= 85.0 else 2.0
+                pad = base_pad if (vr - vl) >= en_w + 2 * base_pad else max(0.8, (vr - vl - en_w) / 2)
                 cell_l, cell_r = vl + pad, vr - pad
+                lp, rp = l["x0"] - vl, vr - l["x1"]
                 is_cell_centered = (
                     u["align"] == "center"
                     or (len(u["lines"]) == 1
-                        and abs(((l["x0"] + l["x1"]) / 2) - (vl + vr) / 2) <= 3.5
-                        and (l["x0"] - vl) >= 2.5
-                        and (vr - l["x1"]) >= 2.5
-                        and (en_w < 0.85 * (vr - vl) or (l["x0"] - vl) > 10.0))
+                        and (
+                            (abs(((l["x0"] + l["x1"]) / 2) - (vl + vr) / 2) <= 3.5
+                             and lp >= 2.5
+                             and rp >= 2.5
+                             and (en_w < 0.85 * (vr - vl) or lp > 10.0))
+                            or (abs(lp - rp) <= 1.1 and lp >= 4.2 and rp >= 4.2)
+                            or ((vr - vl) <= 55.0
+                                and len(u["text"].split()) <= 2
+                                and abs(((l["x0"] + l["x1"]) / 2) - (vl + vr) / 2) <= 1.5
+                                and lp >= 1.5
+                                and rp >= 1.5)
+                        ))
                 )
                 if is_cell_centered:
                     u["align"] = "center"
@@ -1336,17 +1346,19 @@ def add_extension(slots, units, occ, page_h, vlines=None, hlines=None):
                 ]
                 # Se for sub-rótulo entre parênteses (ex.: (Costelas Quebradas)) e houver 1 cabeçalho
                 # acima com folga até a linha superior da célula, desloca o cabeçalho para cima.
+                shifted_sib_base = None
                 if is_paren_sub and len(above_sibs) == 1 and (hb - ht) >= 3.0 * size:
                     sib_u, sib_m = above_sibs[0]
                     sib_sz = sib_m["size"]
                     sib_above = sib_sz * 0.72
                     sib_below = sib_sz * 0.18
                     if sib_u.get("pt") is not None and (sib_m["base"] - ht) >= 1.3 * size:
-                        sib_target = ht + sib_above + 1.0
+                        sib_target = max(ht + sib_above + 1.2, min(sib_m["base"], (ht + hb) / 2 - p_wrap))
                         for idx_out in range(len(out) - 1, -1, -1):
                             if out[idx_out].get("u") is not None and units[out[idx_out]["u"]] is sib_u:
-                                out[idx_out] = dict(out[idx_out], base=sib_target)
+                                out[idx_out] = dict(out[idx_out], base=sib_target, cell_wrap=True)
                                 sib_u["cell_centered"] = True
+                                shifted_sib_base = sib_target
                                 above_sibs = [(sib_u, dict(sib_m, base=sib_target, bboxes=[[bb[0], sib_target - sib_above, bb[2], sib_target + sib_below] for bb in sib_m["bboxes"]]))]
                                 break
                 cell_below = [
@@ -1383,6 +1395,8 @@ def add_extension(slots, units, occ, page_h, vlines=None, hlines=None):
                         top_ok = s["base"]
                         if top_ok + n_extra * p_wrap > hb_eff - eff_below_ink - (0.6 if is_paren_sub else 0.8):
                             top_ok = max(cell_top_base, hb_eff - eff_below_ink - (0.6 if is_paren_sub else 0.8) - n_extra * p_wrap)
+                        if shifted_sib_base is not None:
+                            top_ok = max(cell_top_base, min(top_ok, shifted_sib_base + max(p_wrap * 1.12, sib_sz * 1.05)))
                         top_ok = max(top_ok, cell_top_base)
                         s_virt0 = dict(s)
                         s_virt0["base"] = top_ok
@@ -2032,34 +2046,101 @@ def tracking_for(u):
                 t = max(0.0, fit)
     return t
 
+def _unit_colors(u):
+    cols = [kparts(u["key"])[1]]
+    for tag in re.findall(r'<s\s+k="([^"]+)"', u.get("text") or ""):
+        key = rev.get(tag)
+        if key:
+            cols.append(kparts(key)[1])
+    return cols
+
 def underlines(page, units, changed, icon_boxes):
     """Sublinhados/decorações são traçados finos sob o texto (não fonte). Devolve os traçados
     que ficam sob linhas traduzidas, com a faixa horizontal original, para apagá-los e
-    redesenhá-los na largura do texto novo. Traçados de arte inline ficam de fora."""
+    redesenhá-los na largura do texto novo. Traçados de arte inline, bordas de tabela,
+    filetes grossos e divisórias brancas ficam de fora."""
+    drawings = page.get_drawings()
+    page_rect = page.rect
+    vsegs, hsegs, filled_rects = [], [], []
+    for d in drawings:
+        seq = d["seqno"]
+        r = d["rect"]
+        full_page = r.width >= page_rect.width - 2 and r.height >= page_rect.height - 2
+        if d["fill"] is not None and r.width >= 12 and r.height >= 5 and not full_page:
+            filled_rects.append(r)
+        if d["color"] is not None:
+            for it in d["items"]:
+                if it[0] == "l":
+                    p1, p2 = it[1], it[2]
+                    dx, dy = abs(p1.x - p2.x), abs(p1.y - p2.y)
+                    if dx <= 1.5 and dy >= 4:
+                        vsegs.append((min(p1.y, p2.y), max(p1.y, p2.y), (p1.x + p2.x) / 2, seq))
+                    if dy <= 1.5 and dx >= 3:
+                        hsegs.append((min(p1.x, p2.x), max(p1.x, p2.x), (p1.y + p2.y) / 2, seq))
+                elif it[0] == "re":
+                    rr = it[1]
+                    if rr.width >= page_rect.width - 2 and rr.height >= page_rect.height - 2:
+                        continue
+                    if rr.height >= 4:
+                        vsegs.append((rr.y0, rr.y1, rr.x0, seq))
+                        vsegs.append((rr.y0, rr.y1, rr.x1, seq))
+                    if rr.width >= 3:
+                        hsegs.append((rr.x0, rr.x1, rr.y0, seq))
+                        hsegs.append((rr.x0, rr.x1, rr.y1, seq))
     strokes = []
-    for d in page.get_drawings():
+    for d in drawings:
         if d["fill"] is not None or d["color"] is None or len(d["items"]) != 1 or d["items"][0][0] != "l":
             continue
+        col = d["color"]
+        dcol3 = (col[0], col[0], col[0]) if len(col) == 1 else col[:3]
+        if min(dcol3) >= 0.92:  # branco/quase branco (ex.: espaçador de borda dupla)
+            continue
+        lw = d["width"] or 0.0
+        if lw > 1.2:  # filetes/divisórias grossas
+            continue
         p1, p2 = d["items"][0][1], d["items"][0][2]
-        if abs(p1.y - p2.y) > 0.6 or abs(p1.x - p2.x) < 3: continue
-        if any(pymupdf.Rect(b).contains(d["rect"]) for b in icon_boxes): continue
+        if abs(p1.y - p2.y) > 0.6 or abs(p1.x - p2.x) < 3:
+            continue
+        if any(pymupdf.Rect(b).contains(d["rect"]) for b in icon_boxes):
+            continue
+        seq = d["seqno"]
+        x0, x1 = sorted((p1.x, p2.x))
+        y = (p1.y + p2.y) / 2
+        if any(x0 - 3.5 <= vx <= x1 + 3.5 and vy0 - 3.5 <= y <= vy1 + 3.5 for vy0, vy1, vx, _ in vsegs):
+            continue
+        if any(hseq != seq and abs(hy - y) <= 2.5 and (abs(hx1 - x0) <= 3.5 or abs(hx0 - x1) <= 3.5)
+               for hx0, hx1, hy, hseq in hsegs):
+            continue
+        if any(hseq != seq and 0.4 <= abs(hy - y) <= 3.5 and min(x1, hx1) - max(x0, hx0) >= 3.0
+               for hx0, hx1, hy, hseq in hsegs):
+            continue
+        if any((abs(y - fr.y0) <= 2.5 or abs(y - fr.y1) <= 2.5) and min(x1, fr.x1) - max(x0, fr.x0) >= 3.0
+               for fr in filled_rects):
+            continue
         strokes.append(d)
     out, used = [], set()
     for i in changed:
         u = units[i]
+        ucols = _unit_colors(u)
         for l in u["lines"]:
             ext = pymupdf.Rect(l["bboxes"][0])
             for bb in l["bboxes"][1:]: ext |= pymupdf.Rect(bb)
             for d in strokes:
                 if d["seqno"] in used: continue
+                lw = d["width"] or 0.0
+                if lw > max(0.85, 0.09 * l["size"]): continue
                 p1, p2 = d["items"][0][1], d["items"][0][2]
                 y = (p1.y + p2.y) / 2
-                if not (l["base"] - 0.2 * l["size"] <= y <= l["base"] + 0.5 * l["size"]): continue
+                if not (l["base"] - 0.15 * l["size"] <= y <= l["base"] + 0.25 * l["size"]): continue
                 x0, x1 = sorted((p1.x, p2.x))
                 if x0 < ext.x0 - 1.5 or x1 > ext.x1 + 1.5: continue
+                dcol = d["color"]
+                dcol3 = (dcol[0], dcol[0], dcol[0]) if len(dcol) == 1 else dcol[:3]
+                if not any(max(abs(a - b) for a, b in zip(dcol3, uc)) <= 0.18 for uc in ucols):
+                    continue
                 used.add(d["seqno"])
-                out.append({"unit": u, "base": l["base"], "lx0": ext.x0, "lx1": ext.x1, "x0": x0, "x1": x1, "y": y,
-                            "color": d["color"], "width": d["width"] or 0.33, "opacity": d.get("stroke_opacity", 1) or 1,
+                out.append({"unit": u, "seqno": d["seqno"], "base": l["base"], "lx0": ext.x0, "lx1": ext.x1, "x0": x0, "x1": x1, "y": y,
+                            "color": dcol, "width": d["width"] or 0.33, "opacity": d.get("stroke_opacity", 1) or 1,
                             "rect": pymupdf.Rect(x0 - .5, y - .6, x1 + .5, y + .6)})
     return out
 
@@ -2442,13 +2523,19 @@ def render_page(page, units, trans, report):
 
 if __name__ == "__main__":
     a, b, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
-    src = pymupdf.open(SRC)
-    doc = pymupdf.open()
-    doc.insert_pdf(src, from_page=a - 1, to_page=b - 1, links=0)
-    report = []
-    for pno in range(a, b + 1):
-        units = json.load(open(f"{W}/data/p{pno:03d}.json", encoding="utf-8"))
-        tr = load_trans(pno)
-        render_page(doc[pno - a], split_units(units, tr, page_w=doc[pno - a].rect.width), tr, report)
-    doc.save(out, garbage=3, deflate=True)
+    doc = pymupdf.open(SRC)
+    try:
+        if a != 1 or b != len(doc):
+            doc.select(list(range(a - 1, b)))
+        for pg in doc:
+            for lnk in list(pg.get_links()):
+                pg.delete_link(lnk)
+        report = []
+        for pno in range(a, b + 1):
+            units = json.load(open(f"{W}/data/p{pno:03d}.json", encoding="utf-8"))
+            tr = load_trans(pno)
+            render_page(doc[pno - a], split_units(units, tr, page_w=doc[pno - a].rect.width), tr, report)
+        doc.save(out, garbage=3, deflate=True)
+    finally:
+        doc.close()
     for r in report: print(*r)

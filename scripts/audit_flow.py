@@ -2,6 +2,7 @@
 python scripts/audit_flow.py FIRST LAST OUTPUT.pdf [--all] [--json FILE] [--full-pdf]
 """
 import argparse
+from collections import Counter
 import json
 import re
 import statistics
@@ -124,6 +125,120 @@ def runs(lines):
             parts.append([])
         parts[-1].append((y, x, r))
     return parts
+
+
+def _color_sig(c):
+    if c is None:
+        return None
+    return tuple(round(v, 3) for v in c)
+
+
+def drawing_sig(d):
+    r = d["rect"]
+    return (
+        round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1),
+        _color_sig(d["color"]), _color_sig(d["fill"]),
+        round(d["width"] or 0, 2), len(d["items"]),
+    )
+
+
+def _drawing_style(d):
+    return (_color_sig(d["color"]), _color_sig(d["fill"]), round(d["width"] or 0, 2), len(d["items"]))
+
+
+def _image_sig_list(page, skip_boxes=()):
+    inner = page.rect + (2, 2, -2, -2)
+    out = []
+    for im in page.get_image_info():
+        r = pdf.Rect(im["bbox"])
+        if not r.intersects(inner):
+            continue
+        if any(r.intersects(sb) and abs(r.width - sb.width) < 1 and abs(r.height - sb.height) < 1 for sb in skip_boxes):
+            continue
+        out.append((round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1), im["width"], im["height"]))
+    return out
+
+
+def page_art_diffs(en, pt, units=None, tr=None):
+    diffs = []
+    en_grp = en.parent.xref_get_key(en.xref, "Group")
+    pt_grp = pt.parent.xref_get_key(pt.xref, "Group")
+    if en_grp[0] != "null" and pt_grp[0] == "null":
+        diffs.append(dict(kind="group_lost", en=en_grp[1], pt=pt_grp[1]))
+
+    icon_paths = set()
+    icon_boxes = []
+    ul_seqnos = set()
+    skip_img_boxes = []
+    if units is not None and tr is not None:
+        changed = [i for i, u in enumerate(units) if u["uid"] in tr and tr[u["uid"]] != u["text"]]
+        for i in changed:
+            for l in units[i].get("lines", ()):
+                for ic in l.get("icons", {}).values():
+                    icon_paths.update(ic.get("paths", ()))
+                    icon_boxes.append(pdf.Rect(ic["bbox"]) + (-0.05, -0.05, 0.05, 0.05))
+        if changed:
+            uls = render.underlines(en, units, changed, icon_boxes)
+            ul_seqnos = {ul["seqno"] for ul in uls}
+        try:
+            frames = render.flow_bands.framed_units(en, units)
+            for f in frames.values():
+                if f.get("movable"):
+                    skip_img_boxes.extend(pdf.Rect(b) for b in f.get("boxes", ()))
+        except Exception:
+            pass
+
+    allowed_styles = Counter()
+    en_cnt = Counter()
+    for d in en.get_drawings():
+        if not (d["rect"] + (-0.5, -0.5, 0.5, 0.5)).intersects(en.rect):
+            continue
+        if d["seqno"] in icon_paths or d["seqno"] in ul_seqnos:
+            allowed_styles[_drawing_style(d)] += 1
+            continue
+        en_cnt[drawing_sig(d)] += 1
+
+    pt_cnt = Counter()
+    for d in pt.get_drawings():
+        if not (d["rect"] + (-0.5, -0.5, 0.5, 0.5)).intersects(pt.rect):
+            continue
+        pt_cnt[drawing_sig(d)] += 1
+
+    missing = en_cnt - pt_cnt
+    raw_added = pt_cnt - en_cnt
+    added = Counter()
+    for sig, cnt in raw_added.items():
+        style = (sig[4], sig[5], sig[6], sig[7])
+        used = min(cnt, allowed_styles.get(style, 0))
+        if used:
+            allowed_styles[style] -= used
+        if cnt - used > 0:
+            added[sig] = cnt - used
+
+    n_miss = sum(missing.values())
+    n_add = sum(added.values())
+    if n_miss or n_add:
+        diffs.append(dict(
+            kind="vector_diff",
+            missing=n_miss,
+            added=n_add,
+            sample_missing=[list(s) for s in list(missing.keys())[:5]],
+            sample_added=[list(s) for s in list(added.keys())[:5]],
+        ))
+
+    en_imgs = Counter(_image_sig_list(en, skip_img_boxes))
+    pt_imgs = Counter(_image_sig_list(pt, skip_img_boxes))
+    im_miss = sum((en_imgs - pt_imgs).values())
+    im_add = sum((pt_imgs - en_imgs).values())
+    if im_miss or im_add:
+        diffs.append(dict(
+            kind="image_diff",
+            missing=im_miss,
+            added=im_add,
+            sample_missing=[list(s) for s in list((en_imgs - pt_imgs).keys())[:3]],
+            sample_added=[list(s) for s in list((pt_imgs - en_imgs).keys())[:3]],
+        ))
+    return diffs
 
 
 def audit_page(en, pt, units, tr):
@@ -323,7 +438,8 @@ def audit_page(en, pt, units, tr):
                 axis = en_cx
         centers.append(dict(uid=u["uid"], en_cx=round(en_cx, 2), pt_cx=round(pt_cx, 2),
                             axis=round(axis, 2), drift=round(abs(pt_cx - axis), 2)))
-    return pairs, pads, centers, col_holes, shrinks, ragged_just
+    art_diffs = page_art_diffs(en, pt, units, tr)
+    return pairs, pads, centers, col_holes, shrinks, ragged_just, art_diffs
 
 
 def scan(first, last, path, full_pdf=False):
@@ -339,8 +455,8 @@ def scan(first, last, path, full_pdf=False):
             us = json.loads((Path(render.W)/f"data/p{n:03}.json").read_text(encoding="utf-8"))
             tr = render.load_trans(n)
             pw = src[n-1].rect.width
-            pairs, pads, centers, col_holes, shrinks, ragged_just = audit_page(src[n-1], out[n-offset], render.split_units(us, tr, page_w=pw), tr)
-            result[n] = dict(pairs=pairs, pads=pads, centers=centers, col_holes=col_holes, shrinks=shrinks, ragged_just=ragged_just)
+            pairs, pads, centers, col_holes, shrinks, ragged_just, art_diffs = audit_page(src[n-1], out[n-offset], render.split_units(us, tr, page_w=pw), tr)
+            result[n] = dict(pairs=pairs, pads=pads, centers=centers, col_holes=col_holes, shrinks=shrinks, ragged_just=ragged_just, art_diffs=art_diffs)
     return result
 
 
@@ -381,6 +497,9 @@ if __name__ == "__main__":
             print("  shrink", k)
         for k in page.get("ragged_just", ()):
             print("  ragged_just", k)
+        for k in page.get("art_diffs", ()):
+            bad += 1
+            print("  art_diff", k)
     if args.json:
         args.json.write_text(json.dumps(result,indent=2),encoding="utf-8")
     raise SystemExit(1 if bad else 0)

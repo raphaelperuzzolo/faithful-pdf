@@ -98,7 +98,8 @@ Dois auditores (não confundir):
 | Script | O quê |
 |---|---|
 | `audit_trans.py` | Glossário, termo EN sobrando, forma proibida, números — ver `references/auditoria-traducao.md` |
-| `audit_flow.py` | Tipografia/posição no PDF (vãos, center drift) |
+| `audit_flow.py` | Tipografia/posição no PDF (vãos, center drift, `col_hole`, `shrink`, `ragged_just`) e integridade `art_diff` (vetores, imagens internas, `/Group`) |
+| `sheets.py diff` / `tables` | Diff vetorial, de imagens e de pixels fora de texto a 150 DPI (`diff`) e recortes 1:1 de tabelas a 250 DPI (`tables`) |
 
 ### Fase A — Diagnóstico
 1. PDF com texto selecionável? (scan puro → OCR; avisar fidelidade)
@@ -126,21 +127,26 @@ python "$SK/scripts/show.py" A B --pendentes
 python "$SK/scripts/audit_trans.py" A B --json "$SK/.work/audit-trans-piloto.json"
 python "$SK/scripts/render.py" A B "$SK/.work/piloto.pdf"
 python "$SK/scripts/audit_flow.py" A B "$SK/.work/piloto.pdf"
+python "$SK/scripts/sheets.py" "$SK/.work/piloto.pdf" diff A B --out "$SK/.work/qa-diff"
 python "$SK/scripts/sheets.py" "$SK/.work/piloto.pdf" compare A B --out "$SK/.work/qa-piloto"
+python "$SK/scripts/sheets.py" "$SK/.work/piloto.pdf" tables A B --dpi 250 --out "$SK/.work/qa-tables"
 ```
 
 Corrigir erros duros de `audit_trans` (`conflito`, `en_sobrando`, `forma_errada`,
-`numero`) **antes** de seguir. Avisos (`falta_pt`, `pendente`) olho humano.
+`numero`), qualquer `art_diff` de `audit_flow` e saída diferente de 0 em `sheets.py ... diff` **antes** de seguir. Avisos (`falta_pt`, `pendente`) olho humano.
 Conferir `references/fidelidade-diagramacao.md` + `checklist-qa.md` no piloto em
 loop fechado de QA com revisores independentes e limpos (contexto novo, sem viés
 de quem traduziu ou editou): comparar o texto quase 1:1 (`source/pNNN.txt` vs.
 `trans/pNNN.txt` + `glossario.md`, sem omissões, sem regras inventadas e sem
-tiques de IA) e comparar cada par `en_pNNN.png` / `pt_pNNN.png` a 150 DPI (ou
-`cmp_pNNN.png` com `--lado-a-lado`). Classificar achados em `BLOQUEANTE`
-(sobreposição, corte, invasão de grade/margem, erro de termo ou número, omissão
+tiques de IA), comparar cada par `en_pNNN.png` / `pt_pNNN.png` a 150 DPI (ou
+`cmp_pNNN.png` com `--lado-a-lado`) e conferir os recortes `tbl_pNNN_NN.png` a
+250 DPI. Classificar achados em `BLOQUEANTE`
+(sobreposição, corte, invasão de grade/margem, borda de tabela ou cor `/Group`
+alterada, erro de termo ou número, omissão
 de frase, quebra do estilo de parágrafo original, redução desnecessária de fonte
 ou buraco no topo de coluna) ou `MENOR`, corrigir os bloqueantes e revalidar até
-100% `PASS` antes de abrir os lotes. Apagar `.work/qa-piloto` ao terminar.
+100% `PASS` antes de abrir os lotes. Apagar `.work/qa-piloto`, `.work/qa-diff` e
+`.work/qa-tables` ao terminar.
 
 ### Fase D — Lotes (~6 páginas)
 Repetir até cobrir `pages` do `project.json`:
@@ -154,16 +160,17 @@ Repetir até cobrir `pages` do `project.json`:
 4. `python "$SK/scripts/render.py" A B "$SK/.work/lote-A-B.pdf"`
 5. Relatório do render (seção 4); unificar termos novos no glossário
 6. `python "$SK/scripts/audit_flow.py" A B "$SK/.work/lote-A-B.pdf"`
-7. Conferir visualmente com `sheets.py "$SK/.work/lote-A-B.pdf" compare A B --out "$SK/.work/qa-lotes"` (mesmo critério `BLOQUEANTE`/`MENOR` do piloto; apagar ao fechar o lote)
-8. Se o texto mudou depois do render: `audit_trans` outra vez, depois rerender e revalidar as páginas afetadas
+7. `python "$SK/scripts/sheets.py" "$SK/.work/lote-A-B.pdf" diff A B --out "$SK/.work/qa-diff"` (exit 0 obrigatório; olhar `diff_crop_*.png` se aparecer)
+8. Conferir visualmente com `sheets.py "$SK/.work/lote-A-B.pdf" compare A B --out "$SK/.work/qa-lotes"` e, onde houver tabela, `sheets.py "$SK/.work/lote-A-B.pdf" tables A B --dpi 250 --out "$SK/.work/qa-tables"` (mesmo critério `BLOQUEANTE`/`MENOR` do piloto; apagar ao fechar o lote)
+9. Se o texto mudou depois do render: `audit_trans` outra vez, depois rerender e revalidar as páginas afetadas
 
 Em livros longos ou densos, rodar `render.py` e `audit_flow.py` com timeout por página
 (ex.: 45 s) para detectar travamento ou loop cedo.
 
 ### Fase E — Revisão visual e textual (livro ou bloco grande)
-- Revisores limpos e sem viés (contexto novo, sem histórico das rodadas anteriores) conferem **texto quase 1:1** (`source/pNNN.txt` vs. `trans/pNNN.txt` + `glossario.md`) e **diagramação quase 1:1** (`sheets.py ... compare --lado-a-lado` a 150 DPI)
-- `references/checklist-qa.md` (inclui gate de `audit_trans`, estilo de parágrafo, redução mínima de fonte e continuidade multicoluna)
-- `audit_flow` em páginas críticas ou no PDF montado inteiro (`--full-pdf`, ou automático quando o PDF tem o mesmo nº de páginas do original)
+- Revisores limpos e sem viés (contexto novo, sem histórico das rodadas anteriores) conferem **texto quase 1:1** (`source/pNNN.txt` vs. `trans/pNNN.txt` + `glossario.md`), **diagramação quase 1:1** (`sheets.py ... compare --lado-a-lado` a 150 DPI) e **bordas/grades de tabela 1:1** (`sheets.py ... tables --dpi 250`)
+- `references/checklist-qa.md` (inclui gate de `audit_trans`, integridade `art_diff`/`sheets.py diff`, estilo de parágrafo, redução mínima de fonte e continuidade multicoluna)
+- `audit_flow` e `sheets.py ... diff` em páginas críticas ou no PDF montado inteiro (`--full-pdf` no `audit_flow`, ou automático quando o PDF tem o mesmo nº de páginas do original)
 - Varredura final: `audit_trans.py` em **todas** as páginas do projeto
 
 ### Fase F — Entrega
@@ -196,7 +203,7 @@ Nunca reduzir a fonte de um bloco que continua na coluna seguinte para fazê-lo 
 
 ## 5. Motor — fidelidade
 
-Unidade → vagas → estilo de parágrafo (alinhamento, hifenização e recuo de marcadores) → refluxo/hifenização → fluxos por família (segmentos só agrupam vizinhos com `can_lend`) → microtipografia por unidade a 100% (`MICRO_TIERS`) → escala 1.00…0.70 → folga vertical (`add_extension` nunca insere linha virtual no meio de unidade multicoluna) → emergência. Arte fixa; `[[icon:N]]` inline; scrub C0; pares ornamentais.
+Unidade → vagas → estilo de parágrafo (alinhamento, hifenização e recuo de marcadores) → refluxo/hifenização → fluxos por família (segmentos só agrupam vizinhos com `can_lend`) → microtipografia por unidade a 100% (`MICRO_TIERS`) → escala 1.00…0.70 → folga vertical (`add_extension` nunca insere linha virtual no meio de unidade multicoluna) → emergência. Arte fixa, bordas de tabela e `/Group` de transparência preservados (`select()` sem perder dicionário de página, e `underlines()` restrito a sublinhados reais finos na mesma cor do texto); `[[icon:N]]` inline; scrub C0; pares ornamentais.
 
 Contrato completo (vaga, eixo, silhueta, ink, uid display, letterspace, tracking,
 versalete, leaders): **`references/fidelidade-diagramacao.md`**. Ao depurar

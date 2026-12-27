@@ -31,12 +31,20 @@ try:
     if r.returncode:
         sys.exit(r.stderr or r.stdout or f"render falhou com código {r.returncode}")
     front = a.frente or C.get("front_pdf")
-    doc = pymupdf.open(front) if front else pymupdf.open()
-    doc.insert_pdf(pymupdf.open(body))
-    if a.titulo:
-        doc.set_metadata({"title": a.titulo})
-    doc.save(a.out, garbage=3, deflate=True)
-    print(len(doc), "páginas; relatório em relatorio.txt")
+    doc = pymupdf.open(body)
+    try:
+        if front:
+            front_doc = pymupdf.open(front)
+            try:
+                doc.insert_pdf(front_doc, start_at=0)
+            finally:
+                front_doc.close()
+        if a.titulo:
+            doc.set_metadata({"title": a.titulo})
+        doc.save(a.out, garbage=3, deflate=True)
+        print(len(doc), "páginas; relatório em relatorio.txt")
+    finally:
+        doc.close()
 finally:
     try:
         os.remove(body)
