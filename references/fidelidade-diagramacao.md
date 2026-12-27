@@ -16,13 +16,15 @@ alvos. Exemplos de um título só ilustram a classe.
 | **Tracking de rótulo** | Rótulo com tracking (`C` + corpo + `1:`) → palavra contínua no PT (`Capítulo`); o `lgap` / tracking carrega o vão. Display ≥14 pt mantém tracking mesmo se o PT for mais longo. |
 | **Versalete** | O que o livro desenha em small caps entra em `smallcaps` (chave) ou `smallcaps_fonts` (prefixo), inclusive spans — após o extract, completar a lista antes do piloto. Sem face smcp, o render usa caixa alta **uniforme** (~0,8×): não ampliar só a inicial (isso faz `Paisagem`≠`Isolamento` por causa do P vs I). |
 | **Leaders** | Sumário: geometria de coluna fixa; título à esquerda, número à direita, pontos no vão; `#n` se o extract misturou colunas. |
-| **Faixa de tabela** | Célula densa (ganchos 1d12 etc.): o PT pode usar a folga **acima do filete** da linha (e do próximo item; na última, até o ornamento inferior), em tamanho cheio, antes de baixar escala — sem atravessar a grade nem invadir a faixa seguinte. |
+| **Faixa de tabela** | Célula densa (ganchos 1d12 etc.): o PT pode usar a folga **acima do filete** da linha (e do próximo item; na última, até o ornamento inferior), em tamanho cheio, antes de baixar escala, sem atravessar a grade nem invadir a faixa seguinte. |
+| **Continuidade multicoluna** | Bloco que atravessa colunas no EN continua na coluna seguinte no PT. Nunca estender linha virtual no meio da unidade nem reduzir a fonte para comprimir tudo na coluna anterior e deixar buraco no topo da coluna seguinte (`col_hole` no `audit_flow.py`). |
+| **Tamanho de fonte / Microtipografia** | Reduzir o corpo tipográfico o mínimo possível. Antes de baixar `scale < 1.00`, aplicar microtipografia por unidade a 100% de altura (`MICRO_TIERS`: aperto de espaço entre palavras e tracking negativo leve). Só agrupar no mesmo segmento unidades que podem emprestar linhas entre si (`can_lend`), evitando que um rótulo apertado encolha parágrafos vizinhos. |
 
 ## Quando depurar o motor
 
-Ordem mental: **unidade → vagas → faixa de tabela → eixo/silhueta → ink colateral → letterspace → versalete → leaders**.
+Ordem mental: **unidade → vagas → faixa de tabela → continuidade multicoluna → eixo/silhueta → ink colateral → letterspace → versalete → leaders → microtipografia**.
 
-Encaixe de prosa longa: **faixa → escala ≥0.96 → prosa mais densa** (conteúdo de jogo intacto).
+Encaixe de prosa longa: **faixa vertical / quebra em 2 linhas com folga → microtipografia por unidade a 100% (`MICRO_TIERS`) → redistribuição entre linhas vizinhas e ajuste textual fiel (sem omitir frases nem abrir buracos) → redução de corpo como último recurso** (conteúdo de jogo intacto).
 
 Scripts: `extract.py` (uids, `wgap`, letterspace), `render.py` (slots, eixo, ink, gaps, extensão de faixa), `audit_flow.py` (deriva de centro e fluxo).
 

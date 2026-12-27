@@ -132,11 +132,15 @@ python "$SK/scripts/sheets.py" "$SK/.work/piloto.pdf" compare A B --out "$SK/.wo
 Corrigir erros duros de `audit_trans` (`conflito`, `en_sobrando`, `forma_errada`,
 `numero`) **antes** de seguir. Avisos (`falta_pt`, `pendente`) olho humano.
 Conferir `references/fidelidade-diagramacao.md` + `checklist-qa.md` no piloto em
-loop fechado de QA visual (de preferência em revisão separada de quem traduziu/editou):
-comparar cada par `en_pNNN.png` / `pt_pNNN.png` a 150 DPI (ou `cmp_pNNN.png` com
-`--lado-a-lado`), classificar achados em `BLOQUEANTE` (sobreposição, corte, invasão
-de grade/margem, erro de termo ou número) ou `MENOR`, corrigir os bloqueantes e
-revalidar até 100% `PASS` antes de abrir os lotes. Apagar `.work/qa-piloto` ao terminar.
+loop fechado de QA com revisores independentes e limpos (contexto novo, sem viés
+de quem traduziu ou editou): comparar o texto quase 1:1 (`source/pNNN.txt` vs.
+`trans/pNNN.txt` + `glossario.md`, sem omissões, sem regras inventadas e sem
+tiques de IA) e comparar cada par `en_pNNN.png` / `pt_pNNN.png` a 150 DPI (ou
+`cmp_pNNN.png` com `--lado-a-lado`). Classificar achados em `BLOQUEANTE`
+(sobreposição, corte, invasão de grade/margem, erro de termo ou número, omissão
+de frase, redução desnecessária de fonte ou buraco no topo de coluna) ou
+`MENOR`, corrigir os bloqueantes e revalidar até 100% `PASS` antes de abrir os
+lotes. Apagar `.work/qa-piloto` ao terminar.
 
 ### Fase D — Lotes (~6 páginas)
 Repetir até cobrir `pages` do `project.json`:
@@ -156,9 +160,9 @@ Repetir até cobrir `pages` do `project.json`:
 Em livros longos ou densos, rodar `render.py` e `audit_flow.py` com timeout por página
 (ex.: 45 s) para detectar travamento ou loop cedo.
 
-### Fase E — Revisão visual (livro ou bloco grande)
-- `sheets.py ... compare` (pares EN vs. PT a 150 DPI ou `--lado-a-lado`) e `folha`/`zoom`
-- `references/checklist-qa.md` (inclui gate de `audit_trans`)
+### Fase E — Revisão visual e textual (livro ou bloco grande)
+- Revisores limpos e sem viés (contexto novo, sem histórico das rodadas anteriores) conferem **texto quase 1:1** (`source/pNNN.txt` vs. `trans/pNNN.txt` + `glossario.md`) e **diagramação quase 1:1** (`sheets.py ... compare --lado-a-lado` a 150 DPI)
+- `references/checklist-qa.md` (inclui gate de `audit_trans`, redução mínima de fonte e continuidade multicoluna)
 - `audit_flow` em páginas críticas ou no PDF montado inteiro (`--full-pdf`, ou automático quando o PDF tem o mesmo nº de páginas do original)
 - Varredura final: `audit_trans.py` em **todas** as páginas do projeto
 
@@ -179,24 +183,20 @@ se `audit_trans`/`audit_flow` passaram.
 
 | Ocorrência | Ação |
 |---|---|
-| `escala 0.98–0.96` | folga normal (tabela pode ter ganho linha na faixa) |
-| `escala 0.94–0.92` | aceitável; se for célula de tabela, preferir prosa mais densa |
-| `escala ≤ 0.90` | prosa mais densa nesse uid; rótulos: nome completo |
+| `escala 0.98–0.96` | conferir se microtipografia a 100% ou redistribuição local resolve antes de aceitar |
+| `escala 0.94–0.92` | revisar; em prosa de corpo, corrigir para 1.00 (ou 0.98 no pior caso) |
+| `escala ≤ 0.90` | prosa mais densa ou redistribuição nesse uid; em rótulos fixos curtos, manter o nome completo |
 | `escala … (fluxo)` | conferir ordem de leitura |
 | `NÃO COUBE` | prosa mais densa / `#n`; zoom |
 | `EMERGENCIA FALHOU` | corrigir uid e rerender |
 
-Encaixe (nesta ordem): **faixa vertical da célula** (também na última linha da
-coluna de ganchos/tabela) → escala leve → **prosa mais densa** (sinônimos curtos,
-menos hedgers) mantendo gancho, nomes, consequência e números. Não resumir demais
-parágrafos de corpo: texto PT muito mais curto que o EN abre buracos verticais
-até o próximo título ou parágrafo. Conferir os avisos `hole` de `audit_flow.py` e
-escalas `≤ 0,92` em corpo de texto. `uid#n` quando o extract misturou linhas.
+Encaixe (nesta ordem): **1) faixa vertical da célula ou quebra em 2 linhas onde há folga** (`cell_wrap` / `extra_wrap`, a 100% da altura) → **2) microtipografia por unidade a 100% da altura** (`MICRO_TIERS`: espaço entre palavras e tracking negativo sutil, sem encolher parágrafos vizinhos) → **3) redistribuição entre linhas partidas (`#n` / unidades de 1 linha) e ajuste textual fiel** (sem omitir frases nem resumir demais para não abrir buracos) → **4) redução de corpo tipográfico** (`scale < 1.00`), apenas como último recurso em rótulos curtos e fixos de tabela ou ficha.
+
+Nunca reduzir a fonte de um bloco que continua na coluna seguinte para fazê-lo caber inteiro na coluna anterior e abrir buraco no topo da coluna seguinte (`col_hole` no `audit_flow.py`). Conferir também os avisos `hole` e `shrink` de `audit_flow.py`. `uid#n` quando o extract misturou linhas.
 
 ## 5. Motor — fidelidade
 
-Unidade → vagas → refluxo/hifenização → fluxos por família → escala 1.00…0.70 →
-folga vertical → emergência. Arte fixa; `[[icon:N]]` inline; scrub C0; pares ornamentais.
+Unidade → vagas → refluxo/hifenização → fluxos por família (segmentos só agrupam vizinhos com `can_lend`) → microtipografia por unidade a 100% (`MICRO_TIERS`) → escala 1.00…0.70 → folga vertical (`add_extension` nunca insere linha virtual no meio de unidade multicoluna) → emergência. Arte fixa; `[[icon:N]]` inline; scrub C0; pares ornamentais.
 
 Contrato completo (vaga, eixo, silhueta, ink, uid display, letterspace, tracking,
 versalete, leaders): **`references/fidelidade-diagramacao.md`**. Ao depurar

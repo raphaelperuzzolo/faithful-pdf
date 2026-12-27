@@ -270,11 +270,16 @@ def words(text, base, caps=False):
     return ws, gaps
 
 class Meas:
-    def __init__(self, scale, tracking=0.0, smallcaps=False, icons=None, letter_space=None, word_space=None):
+    def __init__(self, scale, tracking=0.0, smallcaps=False, icons=None, letter_space=None, word_space=None, ws_fac=1.0, tr_em=0.0):
         self.s = scale; self.tr = tracking; self.sc = smallcaps
         self.icons = icons or {}
         self.letter_space = letter_space
         self.word_space = word_space
+        self.ws_fac = ws_fac
+        self.tr_em = tr_em
+    def eff_tr(self, k):
+        z, _ = kparts(k)
+        return self.tr + self.tr_em * z * self.s
     def piece_sc(self, k):
         return span_smallcaps(k, self.sc)
     def piece_w(self, t, k):
@@ -284,10 +289,14 @@ class Meas:
         z, _ = kparts(k)
         f = font_for(k)
         ntr = max(0, len(t) - 1)
+        tr = self.eff_tr(k)
         if self.piece_sc(k):
             zz = z * self.s * SC_FAKE
-            return sum(f.text_length(ch, zz) for ch in t) + self.tr * ntr
-        return f.text_length(t, z * self.s) + self.tr * ntr
+            return sum(f.text_length(ch, zz) for ch in t) + tr * ntr
+        if tr:
+            zz = z * self.s
+            return sum(f.text_length(ch, zz) for ch in t) + tr * ntr
+        return f.text_length(t, z * self.s)
     def word_w(self, w):
         return sum(self.piece_w(t, k) for t, k in w)
     def space_w(self, k):
@@ -298,7 +307,9 @@ class Meas:
         if self.letter_space is not None:
             return self.letter_space * self.s
         z, _ = kparts(k)
-        return self.tr + font_for(k).text_length(" ", z * self.s) + self.tr
+        sp_nat = font_for(k).text_length(" ", z * self.s)
+        tr = self.eff_tr(k)
+        return max(0.42 * sp_nat, tr + sp_nat * self.ws_fac + tr)
 
 LEADER_RE = re.compile(r"^(.*?)([.\u00B7\u2022\u2024\u2219\u2026]{2,}\s*|\.\s+)(\d+)\s*$")
 
@@ -993,6 +1004,8 @@ def add_extension(slots, units, occ, page_h, vlines=None, hlines=None):
         p = u.get("pitch") or size * 1.4
         if nxt is not None and nxt["u"] is None and nxt.get("after") == s["u"]:
             continue
+        if nxt is not None and nxt["u"] == s["u"]:
+            continue
         if nxt is not None and nxt["u"] is not None and same_family(units[nxt["u"]]["key"], u["key"]) and linked(s, nxt, p, False, hlines):
             continue
         above_ink = max(l["base"] - bb[1] for l in u["lines"] for bb in l["bboxes"])
@@ -1306,11 +1319,107 @@ def center_cell_blocks(lines, vlines, hlines, units, page_w, page_h):
             s["base"] += dy
             ln["slot"] = s
 
+MICRO_TIERS = (
+    (1.00,  0.000),
+    (0.90, -0.006),
+    (0.84, -0.012),
+    (0.78, -0.018),
+    (0.74, -0.024),
+)
+
+def _layout_unit(units, ui, sl, anchor_ui, start, scale, pitch, anyjump, hlines, ws_fac, tr_em):
+    u = units[ui]
+    unit_sc = key_is_smallcaps(u["key"])
+    if u.get("letter_space") is not None or (
+        u.get("track", 0) > 0 and max(l.get("size") or 0 for l in u["lines"]) >= 14
+    ):
+        ws_fac, tr_em = 1.0, 0.0
+    meas = Meas(scale, u.get("track", 0) * scale, unit_sc, u.get("icons"),
+                u.get("letter_space"), u.get("word_space"), ws_fac=ws_fac, tr_em=tr_em)
+    ws, gap_kinds = words(u["pt"], u["key"], caps=unit_sc)
+    is_leader = leader_unit(u)
+    i = start
+    first = True
+    u_out = []
+    while ws:
+        if i >= len(sl): return None, i
+        if i > start and not linked(sl[i - 1], sl[i], pitch, anyjump or sl[i]["u"] == ui, hlines): return None, i
+        s = sl[i]
+        owner = s["u"] if s["u"] is not None else s["after"]
+        if owner != ui and (is_leader or s["u"] is None or not can_lend(u, units[owner], hlines)):
+            return None, i
+        off = (u["indent"] if first else 0) + (u["hang"] if (u["bullet"] and not first) else 0)
+        if u["bullet"] and first: off = u["hang"]
+        avail = s["right"] - s["left"] - off
+        if owner != ui:
+            avail = max(avail, sl[anchor_ui]["right"] - sl[anchor_ui]["left"] - off)
+        if is_leader:
+            parts = leader_parts(u["pt"])
+            if parts:
+                title, num = parts
+                tw = meas.piece_w(title, u["key"])
+                nw = meas.piece_w(num, u["key"])
+                gap = avail - tw - nw
+                if gap < meas.space_w(u["key"]) * 0.5:
+                    return None, i
+                line = [[[title, u["key"]]], [[num, u["key"]]]]
+                wsum = tw + nw
+                slot = s
+                u_out.append({"slot": slot, "u": u, "words": line, "gaps": ["letter"],
+                              "x": slot["left"] + off, "avail": avail,
+                              "last": True, "first": first, "meas": meas, "wsum": wsum,
+                              "leader": {"title": title, "num": num}})
+                ws = []; gap_kinds = []
+                first = False
+                i += 1
+                break
+        line, line_gaps, wsum = [], [], 0
+        while ws:
+            w = ws[0]
+            ww = meas.word_w(w)
+            gkind = gap_kinds[0] if line and gap_kinds else "letter"
+            sp = meas.gap_w(u["key"], gkind) * (0.8 if (u["align"] == "justify" and gkind == "letter" and ws_fac == 1.0) else 1) if line else 0
+            if wsum + sp + ww <= avail + 0.3:
+                if line:
+                    line_gaps.append(gkind)
+                    if gap_kinds: gap_kinds.pop(0)
+                line.append(w); wsum += sp + ww; ws.pop(0)
+            else:
+                h = None
+                if max(l.get("size") or 0 for l in u["lines"]) < 14:
+                    h = hyph_split(w, meas, avail - wsum - sp)
+                if h:
+                    if line:
+                        line_gaps.append(gkind)
+                        if gap_kinds: gap_kinds.pop(0)
+                    line.append(h[0]); ws[0] = h[1]
+                    wsum += sp + meas.word_w(h[0])
+                elif not line:
+                    line.append(w); ws.pop(0); wsum = ww
+                break
+        last = not ws
+        slot = s
+        if owner != ui:
+            slot = dict(s)
+            slot["right"] = max(s["right"], sl[anchor_ui]["right"])
+            slot["left"] = sl[anchor_ui]["left"]
+        u_out.append({"slot": slot, "u": u, "words": line, "gaps": line_gaps,
+                      "x": slot["left"] + off, "avail": avail,
+                      "last": last, "first": first, "meas": meas, "wsum": wsum})
+        first = False
+        i += 1
+    for ln in u_out:
+        if ln["wsum"] > ln["avail"] + 1.5: return None, i
+    return u_out, i
+
 def layout_flow(units, idxs, slots_all, scale, pitch, anyjump=False, hlines=None, vlines=None, page_w=0, page_h=0):
     sl = [s for s in slots_all if s["u"] in idxs or (s["u"] is None and s.get("after") in idxs)]
     anchor = {}
-    for i, s in enumerate(sl):
-        anchor.setdefault(s["u"], i)
+    last_own = {}
+    for idx_s, s in enumerate(sl):
+        if s["u"] is not None:
+            anchor.setdefault(s["u"], idx_s)
+            last_own[s["u"]] = idx_s
     pos = 0
     out = []
     for ui in idxs:
@@ -1323,83 +1432,21 @@ def layout_flow(units, idxs, slots_all, scale, pitch, anyjump=False, hlines=None
         if start >= len(sl): return None
         if start > anchor[ui] and not linked(sl[start - 1], sl[start], pitch, anyjump, hlines):
             return None
-        unit_sc = key_is_smallcaps(u["key"])
-        meas = Meas(scale, u.get("track", 0) * scale, unit_sc, u.get("icons"),
-                    u.get("letter_space"), u.get("word_space"))
-        ws, gap_kinds = words(u["pt"], u["key"], caps=unit_sc)
-        is_leader = leader_unit(u)
-        i = start
-        first = True
-        while ws:
-            if i >= len(sl): return None
-            if i > start and not linked(sl[i - 1], sl[i], pitch, anyjump or sl[i]["u"] == ui, hlines): return None
-            s = sl[i]
-            owner = s["u"] if s["u"] is not None else s["after"]
-            if owner != ui and (is_leader or s["u"] is None or not can_lend(u, units[owner], hlines)):
-                return None
-            off = (u["indent"] if first else 0) + (u["hang"] if (u["bullet"] and not first) else 0)
-            if u["bullet"] and first: off = u["hang"]
-            avail = s["right"] - s["left"] - off
-            if owner != ui:
-                avail = max(avail, sl[anchor[ui]]["right"] - sl[anchor[ui]]["left"] - off)
-            if is_leader:
-                parts = leader_parts(u["pt"])
-                if parts:
-                    title, num = parts
-                    tw = meas.piece_w(title, u["key"])
-                    nw = meas.piece_w(num, u["key"])
-                    gap = avail - tw - nw
-                    if gap < meas.space_w(u["key"]) * 0.5:
-                        return None
-                    line = [[[title, u["key"]]], [[num, u["key"]]]]
-                    wsum = tw + nw
-                    slot = s
-                    out.append({"slot": slot, "u": u, "words": line, "gaps": ["letter"],
-                                "x": slot["left"] + off, "avail": avail,
-                                "last": True, "first": first, "meas": meas, "wsum": wsum,
-                                "leader": {"title": title, "num": num}})
-                    ws = []; gap_kinds = []
-                    first = False
-                    i += 1
+        best_res = None
+        fallback_res = None
+        for ws_fac, tr_em in MICRO_TIERS:
+            u_out, end_i = _layout_unit(units, ui, sl, anchor[ui], start, scale, pitch, anyjump, hlines, ws_fac, tr_em)
+            if u_out is not None:
+                if fallback_res is None:
+                    fallback_res = (u_out, end_i)
+                if end_i <= last_own[ui] + 1:
+                    best_res = (u_out, end_i)
                     break
-            line, line_gaps, wsum = [], [], 0
-            while ws:
-                w = ws[0]
-                ww = meas.word_w(w)
-                gkind = gap_kinds[0] if line and gap_kinds else "letter"
-                sp = meas.gap_w(u["key"], gkind) * (0.8 if u["align"] == "justify" and gkind == "letter" else 1) if line else 0
-                if wsum + sp + ww <= avail + 0.3:
-                    if line:
-                        line_gaps.append(gkind)
-                        if gap_kinds: gap_kinds.pop(0)
-                    line.append(w); wsum += sp + ww; ws.pop(0)
-                else:
-                    h = None
-                    if max(l.get("size") or 0 for l in u["lines"]) < 14:
-                        h = hyph_split(w, meas, avail - wsum - sp)
-                    if h:
-                        if line:
-                            line_gaps.append(gkind)
-                            if gap_kinds: gap_kinds.pop(0)
-                        line.append(h[0]); ws[0] = h[1]
-                        wsum += sp + meas.word_w(h[0])
-                    elif not line:
-                        line.append(w); ws.pop(0); wsum = ww
-                    break
-            last = not ws
-            slot = s
-            if owner != ui:
-                slot = dict(s)
-                slot["right"] = max(s["right"], sl[anchor[ui]]["right"])
-                slot["left"] = sl[anchor[ui]]["left"]
-            out.append({"slot": slot, "u": u, "words": line, "gaps": line_gaps,
-                        "x": slot["left"] + off, "avail": avail,
-                        "last": last, "first": first, "meas": meas, "wsum": wsum})
-            first = False
-            i += 1
-        pos = i
-    for ln in out:
-        if ln["wsum"] > ln["avail"] + 1.5: return None
+        chosen = best_res if best_res is not None else fallback_res
+        if chosen is None:
+            return None
+        out.extend(chosen[0])
+        pos = chosen[1]
     compact_line_bases(out, pitch, hlines=hlines, units=units)
     center_short_display(out)
     center_cell_blocks(out, vlines, hlines, units, page_w, page_h)
@@ -1483,6 +1530,7 @@ def frame_offsets(lines, frames):
 def append_piece(tw, f, x, y, t, z, meas, k, wi=0, strokes=None):
     sp = stroke_for(k) if strokes is not None else None
     ffile = FD + _font_file(k) if sp else None
+    tr = meas.eff_tr(k)
     if meas.piece_sc(k):
         zz = z * meas.s * SC_FAKE
         for ci, ch in enumerate(t):
@@ -1491,16 +1539,16 @@ def append_piece(tw, f, x, y, t, z, meas, k, wi=0, strokes=None):
                 strokes.append((x, y, ch, zz, ffile, sp))
             x += f.text_length(ch, zz)
             if ci < len(t) - 1:
-                x += meas.tr
+                x += tr
         return x
-    if meas.tr:
+    if tr:
         for ci, ch in enumerate(t):
             tw.append((x, y), ch, font=f, fontsize=z * meas.s)
             if sp:
                 strokes.append((x, y, ch, z * meas.s, ffile, sp))
             x += f.text_length(ch, z * meas.s)
             if ci < len(t) - 1:
-                x += meas.tr
+                x += tr
         return x
     tw.append((x, y), t, font=f, fontsize=z * meas.s)
     if sp:
@@ -1937,7 +1985,9 @@ def render_page(page, units, trans, report):
             first.setdefault(s_["u"], s_); lastsl[s_["u"]] = s_
         segs = []
         for i in fl:
-            if segs and linked(lastsl[segs[-1][-1]], first[i], pitch, False, hlines):
+            if (segs
+                    and linked(lastsl[segs[-1][-1]], first[i], pitch, False, hlines)
+                    and can_lend(units[segs[-1][-1]], units[i], hlines)):
                 segs[-1].append(i)
             else:
                 segs.append([i])
@@ -1977,7 +2027,9 @@ def render_page(page, units, trans, report):
                 if r is not None: whole = (r, sc); break
         if whole:
             page_lines.extend(whole[0])
-            if whole[1] < 0.95: report.append((page.number + 1, units[fl[0]]["uid"], f"escala {whole[1]:.2f} (fluxo)"))
+            fl_lines = sum(len(units[i]["lines"]) for i in fl if units[i].get("pt"))
+            if whole[1] < 0.95 or (whole[1] < 0.99 and fl_lines >= 2):
+                report.append((page.number + 1, units[fl[0]]["uid"], f"escala {whole[1]:.2f} (fluxo)"))
             continue
         for seg, res, used in seg_res:
             if res is None:
@@ -1987,8 +2039,10 @@ def render_page(page, units, trans, report):
                         res.extend(emergency(units, i, slots, pitch, hlines=hlines, vlines=vlines,
                                              page_w=page.rect.width, page_h=page.rect.height))
                 report.append((page.number + 1, units[seg[0]]["uid"], "NÃO COUBE"))
-            elif used < 0.95:
-                report.append((page.number + 1, units[seg[0]]["uid"], f"escala {used:.2f}"))
+            else:
+                seg_lines = sum(len(units[i]["lines"]) for i in seg if units[i].get("pt"))
+                if used < 0.95 or (used < 0.99 and seg_lines >= 2):
+                    report.append((page.number + 1, units[seg[0]]["uid"], f"escala {used:.2f}"))
             page_lines.extend(res)
     home = [ln["slot"] for ln in page_lines]
     for ln in page_lines: ln["base0"] = ln["slot"]["base"]  # linha de base original da vaga, antes do pack

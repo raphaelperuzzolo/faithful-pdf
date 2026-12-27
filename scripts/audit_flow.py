@@ -129,11 +129,21 @@ def runs(lines):
 def audit_page(en, pt, units, tr):
     pno = int(units[0]["uid"][1:4]) if units and re.match(r"^p\d{3}", units[0].get("uid", "")) else None
     rows = printed_rows(pt, pno)
+    pt_spans = [
+        sp
+        for b in pt.get_text("dict")["blocks"]
+        for l in b.get("lines", [])
+        for sp in l.get("spans", [])
+        if sp["text"].strip()
+    ]
     bands = []
+    col_holes = []
+    shrinks = []
     for u in units:
         ls = u["lines"]
         src = runs([(l["base"], l["tx0"], l["x1"]) for l in ls])
         changed = u["uid"] in tr and tr[u["uid"]] != u["text"]
+        loc = []
         out = []
         if changed:
             try:
@@ -141,12 +151,39 @@ def audit_page(en, pt, units, tr):
                 out = runs(loc) if loc else []
             except ValueError as e:
                 print(f'aviso [locate] {e}', file=sys.stderr)
-        for part in src:
+            if len(ls) >= 3 and loc:
+                en_sz = render.kparts(u["key"])[0]
+                pt_szs = [
+                    sp["size"]
+                    for y, x0, x1 in loc
+                    for sp in pt_spans
+                    if abs(sp["origin"][1] - y) <= 1.2
+                    and sp["bbox"][2] >= x0 - 2
+                    and sp["bbox"][0] <= x1 + 2
+                ]
+                if pt_szs and en_sz:
+                    pt_sz = statistics.median(pt_szs)
+                    ratio = pt_sz / en_sz
+                    if ratio <= 0.945:
+                        shrinks.append(dict(
+                            uid=u["uid"],
+                            en_sz=round(en_sz, 2),
+                            pt_sz=round(pt_sz, 2),
+                            ratio=round(ratio, 3),
+                        ))
+        for idx_part, part in enumerate(src):
             x = min(l[1] for l in part)
             printed = min(out, key=lambda p: abs(min(l[1] for l in p)-x)) if out else []
             # A source run can disappear when a paragraph no longer continues in the other column.
             if len(src)>1 and printed and abs(min(l[1] for l in printed)-x) > 75:
                 printed = []
+            if changed and len(src) > 1 and idx_part >= 1 and not printed:
+                col_holes.append(dict(
+                    uid=u["uid"],
+                    en_lines=len(part),
+                    y0=round(part[0][0], 1),
+                    y1=round(part[-1][0], 1),
+                ))
             bands.append((u, part, printed))
     pitch = statistics.median([b[0]-a[0] for _, part, _ in bands for a,b in zip(part, part[1:])
                                if 5 < b[0]-a[0] < 25] or [12])
@@ -256,7 +293,7 @@ def audit_page(en, pt, units, tr):
                 axis = en_cx
         centers.append(dict(uid=u["uid"], en_cx=round(en_cx, 2), pt_cx=round(pt_cx, 2),
                             axis=round(axis, 2), drift=round(abs(pt_cx - axis), 2)))
-    return pairs, pads, centers
+    return pairs, pads, centers, col_holes, shrinks
 
 
 def scan(first, last, path, full_pdf=False):
@@ -272,8 +309,8 @@ def scan(first, last, path, full_pdf=False):
             us = json.loads((Path(render.W)/f"data/p{n:03}.json").read_text(encoding="utf-8"))
             tr = render.load_trans(n)
             pw = src[n-1].rect.width
-            pairs, pads, centers = audit_page(src[n-1], out[n-offset], render.split_units(us, tr, page_w=pw), tr)
-            result[n] = dict(pairs=pairs, pads=pads, centers=centers)
+            pairs, pads, centers, col_holes, shrinks = audit_page(src[n-1], out[n-offset], render.split_units(us, tr, page_w=pw), tr)
+            result[n] = dict(pairs=pairs, pads=pads, centers=centers, col_holes=col_holes, shrinks=shrinks)
     return result
 
 
@@ -306,6 +343,12 @@ if __name__ == "__main__":
             bad += k["drift"] > 6
             if args.all or k["drift"] > 6:
                 print("  center", k)
+        for k in page.get("col_holes", ()):
+            if k["en_lines"] >= 2:
+                bad += 1
+            print("  col_hole", k)
+        for k in page.get("shrinks", ()):
+            print("  shrink", k)
     if args.json:
         args.json.write_text(json.dumps(result,indent=2),encoding="utf-8")
     raise SystemExit(1 if bad else 0)
