@@ -138,9 +138,9 @@ de quem traduziu ou editou): comparar o texto quase 1:1 (`source/pNNN.txt` vs.
 tiques de IA) e comparar cada par `en_pNNN.png` / `pt_pNNN.png` a 150 DPI (ou
 `cmp_pNNN.png` com `--lado-a-lado`). Classificar achados em `BLOQUEANTE`
 (sobreposição, corte, invasão de grade/margem, erro de termo ou número, omissão
-de frase, redução desnecessária de fonte ou buraco no topo de coluna) ou
-`MENOR`, corrigir os bloqueantes e revalidar até 100% `PASS` antes de abrir os
-lotes. Apagar `.work/qa-piloto` ao terminar.
+de frase, quebra do estilo de parágrafo original, redução desnecessária de fonte
+ou buraco no topo de coluna) ou `MENOR`, corrigir os bloqueantes e revalidar até
+100% `PASS` antes de abrir os lotes. Apagar `.work/qa-piloto` ao terminar.
 
 ### Fase D — Lotes (~6 páginas)
 Repetir até cobrir `pages` do `project.json`:
@@ -162,7 +162,7 @@ Em livros longos ou densos, rodar `render.py` e `audit_flow.py` com timeout por 
 
 ### Fase E — Revisão visual e textual (livro ou bloco grande)
 - Revisores limpos e sem viés (contexto novo, sem histórico das rodadas anteriores) conferem **texto quase 1:1** (`source/pNNN.txt` vs. `trans/pNNN.txt` + `glossario.md`) e **diagramação quase 1:1** (`sheets.py ... compare --lado-a-lado` a 150 DPI)
-- `references/checklist-qa.md` (inclui gate de `audit_trans`, redução mínima de fonte e continuidade multicoluna)
+- `references/checklist-qa.md` (inclui gate de `audit_trans`, estilo de parágrafo, redução mínima de fonte e continuidade multicoluna)
 - `audit_flow` em páginas críticas ou no PDF montado inteiro (`--full-pdf`, ou automático quando o PDF tem o mesmo nº de páginas do original)
 - Varredura final: `audit_trans.py` em **todas** as páginas do projeto
 
@@ -192,11 +192,11 @@ se `audit_trans`/`audit_flow` passaram.
 
 Encaixe (nesta ordem): **1) faixa vertical da célula ou quebra em 2 linhas onde há folga** (`cell_wrap` / `extra_wrap`, a 100% da altura) → **2) microtipografia por unidade a 100% da altura** (`MICRO_TIERS`: espaço entre palavras e tracking negativo sutil, sem encolher parágrafos vizinhos) → **3) redistribuição entre linhas partidas (`#n` / unidades de 1 linha) e ajuste textual fiel** (sem omitir frases nem resumir demais para não abrir buracos) → **4) redução de corpo tipográfico** (`scale < 1.00`), apenas como último recurso em rótulos curtos e fixos de tabela ou ficha.
 
-Nunca reduzir a fonte de um bloco que continua na coluna seguinte para fazê-lo caber inteiro na coluna anterior e abrir buraco no topo da coluna seguinte (`col_hole` no `audit_flow.py`). Conferir também os avisos `hole` e `shrink` de `audit_flow.py`. `uid#n` quando o extract misturou linhas.
+Nunca reduzir a fonte de um bloco que continua na coluna seguinte para fazê-lo caber inteiro na coluna anterior e abrir buraco no topo da coluna seguinte (`col_hole` no `audit_flow.py`). Conferir também os avisos `hole` e `shrink` de `audit_flow.py`. `uid#n` para linhas independentes misturadas pelo extract; `uid#a-b` para separar parágrafos ou itens com marcador agrupados sem perder o refluxo justificado e hifenizado.
 
 ## 5. Motor — fidelidade
 
-Unidade → vagas → refluxo/hifenização → fluxos por família (segmentos só agrupam vizinhos com `can_lend`) → microtipografia por unidade a 100% (`MICRO_TIERS`) → escala 1.00…0.70 → folga vertical (`add_extension` nunca insere linha virtual no meio de unidade multicoluna) → emergência. Arte fixa; `[[icon:N]]` inline; scrub C0; pares ornamentais.
+Unidade → vagas → estilo de parágrafo (alinhamento, hifenização e recuo de marcadores) → refluxo/hifenização → fluxos por família (segmentos só agrupam vizinhos com `can_lend`) → microtipografia por unidade a 100% (`MICRO_TIERS`) → escala 1.00…0.70 → folga vertical (`add_extension` nunca insere linha virtual no meio de unidade multicoluna) → emergência. Arte fixa; `[[icon:N]]` inline; scrub C0; pares ornamentais.
 
 Contrato completo (vaga, eixo, silhueta, ink, uid display, letterspace, tracking,
 versalete, leaders): **`references/fidelidade-diagramacao.md`**. Ao depurar

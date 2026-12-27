@@ -139,6 +139,12 @@ def audit_page(en, pt, units, tr):
     bands = []
     col_holes = []
     shrinks = []
+    ragged_just = []
+    norm_align = {}
+    _units_copy = [dict(u) for u in units]
+    render.normalize_paragraph_styles(_units_copy, page_w=en.rect.width)
+    for uc in _units_copy:
+        norm_align[uc["uid"]] = uc.get("align")
     for u in units:
         ls = u["lines"]
         src = runs([(l["base"], l["tx0"], l["x1"]) for l in ls])
@@ -170,6 +176,30 @@ def audit_page(en, pt, units, tr):
                             en_sz=round(en_sz, 2),
                             pt_sz=round(pt_sz, 2),
                             ratio=round(ratio, 3),
+                        ))
+            if (norm_align.get(u["uid"]) == "justify" and len(ls) >= 3 and out
+                    and max(l.get("size") or 0 for l in ls) < 14
+                    and not render.shaped_block(u)):
+                nl = ls[:-1]
+                bx0 = nl[1]["x0"] if len(nl) >= 2 else nl[0]["x0"]
+                same_en = [l for l in nl if abs(l["x0"] - bx0) <= 22 and (l["x1"] - l["x0"]) > 80]
+                if len(same_en) >= 2 and max(l["x1"] for l in same_en) - min(l["x1"] for l in same_en) <= 3.2:
+                    worst_gap = 0.0
+                    worst_col_r = 0.0
+                    for part in out:
+                        if len(part) < 3:
+                            continue
+                        en_same = [l["x1"] for l in ls if abs(l["x0"] - part[0][1]) <= 25 and (l["x1"] - l["x0"]) > 80]
+                        col_r = max(en_same) if en_same else max(p[2] for p in part)
+                        min_r = min(p[2] for p in part[:-1])
+                        if col_r - min_r > 18.0 and (col_r - min_r) > worst_gap:
+                            worst_gap = col_r - min_r
+                            worst_col_r = col_r
+                    if worst_gap > 0.0:
+                        ragged_just.append(dict(
+                            uid=u["uid"],
+                            worst_gap=round(worst_gap, 1),
+                            col_r=round(worst_col_r, 1),
                         ))
         for idx_part, part in enumerate(src):
             x = min(l[1] for l in part)
@@ -293,7 +323,7 @@ def audit_page(en, pt, units, tr):
                 axis = en_cx
         centers.append(dict(uid=u["uid"], en_cx=round(en_cx, 2), pt_cx=round(pt_cx, 2),
                             axis=round(axis, 2), drift=round(abs(pt_cx - axis), 2)))
-    return pairs, pads, centers, col_holes, shrinks
+    return pairs, pads, centers, col_holes, shrinks, ragged_just
 
 
 def scan(first, last, path, full_pdf=False):
@@ -309,8 +339,8 @@ def scan(first, last, path, full_pdf=False):
             us = json.loads((Path(render.W)/f"data/p{n:03}.json").read_text(encoding="utf-8"))
             tr = render.load_trans(n)
             pw = src[n-1].rect.width
-            pairs, pads, centers, col_holes, shrinks = audit_page(src[n-1], out[n-offset], render.split_units(us, tr, page_w=pw), tr)
-            result[n] = dict(pairs=pairs, pads=pads, centers=centers, col_holes=col_holes, shrinks=shrinks)
+            pairs, pads, centers, col_holes, shrinks, ragged_just = audit_page(src[n-1], out[n-offset], render.split_units(us, tr, page_w=pw), tr)
+            result[n] = dict(pairs=pairs, pads=pads, centers=centers, col_holes=col_holes, shrinks=shrinks, ragged_just=ragged_just)
     return result
 
 
@@ -349,6 +379,8 @@ if __name__ == "__main__":
             print("  col_hole", k)
         for k in page.get("shrinks", ()):
             print("  shrink", k)
+        for k in page.get("ragged_just", ()):
+            print("  ragged_just", k)
     if args.json:
         args.json.write_text(json.dumps(result,indent=2),encoding="utf-8")
     raise SystemExit(1 if bad else 0)

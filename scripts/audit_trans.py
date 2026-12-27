@@ -33,7 +33,7 @@ from glossary import load_glossary, resolve_conflicts
 
 TAG = re.compile(r"<[^>]+>|\[\[icon:\d+\]\]")
 NUM = re.compile(r"[+]?\d+(?:[.,]\d+)?|[–—-]\d+")
-TRANS_LINE = re.compile(r"^(p\d{3}u\d{3})(?:#\d+)?:\s*(.*)$")
+TRANS_LINE = re.compile(r"^(p\d{3}u\d{3})(?:#\d+(?:-\d+)?)?:\s*(.*)$")
 WORDY = re.compile(r"[\d\s+–—/.,()\-]*$")
 
 

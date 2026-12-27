@@ -180,21 +180,80 @@ def column_center_axis(u, units, page_w):
             return statistics.median(peers + [ocx])
     return None
 
+UNICODE_BULLETS = ("•", "▪", "▸", "◆", "♦")
+
+def _join_raw_lines(ls):
+    """Recompõe texto EN de uma fatia de linhas, desfazendo hifens de fim de linha."""
+    text = ""
+    for l in ls:
+        lt = (l.get("raw") or "").strip()
+        if not text:
+            text = lt
+        elif text.endswith("\u00ad"):
+            text = text[:-1] + lt
+        elif text.endswith("-") and not text.endswith(" -"):
+            text = (text[:-1] if text[-2:-1].islower() and lt[:1].islower() else text) + lt
+        else:
+            text = text.rstrip() + " " + lt
+    return text.replace("\u00ad", "")
+
 def split_units(units, trans, page_w=None):
-    """unidades com chaves uid#n na tradução são divididas em uma unidade por linha"""
+    """Divide uids que usam chaves uid#n ou uid#a-b em subunidades preservando estilo."""
     out = []
     for u in units:
-        if any(k.startswith(u["uid"] + "#") for k in trans):
+        prefix = u["uid"] + "#"
+        ranges = []
+        for k in trans:
+            if not k.startswith(prefix):
+                continue
+            suf = k[len(prefix):]
+            m = re.fullmatch(r"(\d+)(?:-(\d+))?", suf)
+            if not m:
+                continue
+            a = int(m.group(1))
+            b = int(m.group(2)) if m.group(2) is not None else a
+            if not (0 <= a <= b < len(u["lines"])):
+                raise ValueError(f"{k}: faixa fora de 0..{len(u['lines']) - 1}")
+            ranges.append((a, b, k))
+        if ranges:
+            ranges.sort(key=lambda r: (r[0], r[1]))
+            for prev_r, cur_r in zip(ranges, ranges[1:]):
+                if cur_r[0] <= prev_r[1]:
+                    raise ValueError(f"{u['uid']}: faixas sobrepostas {prev_r[2]} e {cur_r[2]}")
             parent_center = (u.get("align") == "center"
                              or (page_w is not None and page_centered(u["lines"], page_w))
                              or (page_w is not None and column_center_axis(u, units, page_w) is not None))
-            for n, l in enumerate(u["lines"]):
-                v = dict(u); v["lines"] = [l]; v["uid"] = f'{u["uid"]}#{n}'
-                v["bullet"] = u["bullet"] and n == 0
-                v["text"] = l.get("raw", "")
-                if parent_center:
-                    v["align"] = "center"
-                out.append(v)
+            rmap = {a: (a, b, k) for a, b, k in ranges}
+            idx = 0
+            while idx < len(u["lines"]):
+                if idx in rmap:
+                    a, b, k = rmap[idx]
+                    v = dict(u)
+                    v["lines"] = u["lines"][a:b + 1]
+                    v["uid"] = k
+                    v["bullet"] = u["bullet"] and a == 0
+                    v["text"] = _join_raw_lines(v["lines"])
+                    if len(v["lines"]) != len(u["lines"]):
+                        if not (u.get("hyph") and a < b):
+                            v.pop("hyph", None)
+                        v.pop("last_align", None)
+                    if parent_center:
+                        v["align"] = "center"
+                    out.append(v)
+                    idx = b + 1
+                else:
+                    l = u["lines"][idx]
+                    v = dict(u)
+                    v["lines"] = [l]
+                    v["uid"] = f'{u["uid"]}#{idx}'
+                    v["bullet"] = u["bullet"] and idx == 0
+                    v["text"] = l.get("raw", "")
+                    v.pop("hyph", None)
+                    v.pop("last_align", None)
+                    if parent_center:
+                        v["align"] = "center"
+                    out.append(v)
+                    idx += 1
         else:
             out.append(u)
     return out
@@ -205,7 +264,7 @@ def load_trans(pno):
     if os.path.exists(f):
         with open(f, encoding="utf-8") as source:
             for line in source:
-                m = re.match(r"\s*(p\d{3}u\d{3}(?:#\d+)?):\s?(.*)$", line.rstrip("\n"))
+                m = re.match(r"\s*(p\d{3}u\d{3}(?:#\d+(?:-\d+)?)?):\s?(.*)$", line.rstrip("\n"))
                 if m: t[m.group(1)] = scrub_controls(m.group(2).strip())
     return t
 
@@ -421,21 +480,246 @@ def shaped_block(u):
         return False
     return irregular_widths(u) or irregular_lefts(u)
 
+def unit_en_hyph(u):
+    """Detecta se a unidade EN usa hifenização (flag explícita ou quebra de palavra)."""
+    if "hyph" in u:
+        return bool(u["hyph"])
+    L = u.get("lines") or []
+    txt = scrub_controls(re.sub(r"<[^>]*>|\[\[icon:\d+\]\]", "", u.get("text") or ""))
+    for a, b in zip(L, L[1:]):
+        ra = (a.get("raw") or "").rstrip()
+        rb = (b.get("raw") or "").lstrip()
+        if not ra or not rb:
+            continue
+        if ra.endswith(("-", "\u00ad", "\u2010")) and not ra.endswith(" -"):
+            return True
+        if ra[-1].isalpha() and rb[0].islower():
+            wa = re.search(r"([A-Za-zÀ-ÿ]+)$", ra)
+            wb = re.match(r"^([A-Za-zÀ-ÿ]+)", rb)
+            if wa and wb and (wa.group(1) + wb.group(1)) in txt:
+                return True
+    return False
+
+def normalize_paragraph_styles(units, vlines=None, page_w=0):
+    """Alinha estilo de parágrafo (align, last_align, justify_last, bullet_tab, hyph_mode) ao EN."""
+    # A) Blocos centrados classificados incorretamente como justify.
+    for u in units:
+        L = u.get("lines") or []
+        if u.get("align") != "justify" or len(L) < 2:
+            continue
+        if _first_line_indent(u) or _hanging_indent(u):
+            continue
+        cs = [(l["x0"] + l["x1"]) / 2 for l in L]
+        nl = L[:-1]
+        in_vcell = bool(vlines and _enclosing_vcell(L[0], vlines, page_w)[0] is not None)
+        tight_cell_center = (in_vcell and max(cs) - min(cs) < 1.0 and max(l["x0"] for l in L) - min(l["x0"] for l in L) > 1.4)
+        if tight_cell_center or (max(cs) - min(cs) < 2.2
+                and max(l["x0"] for l in L) - min(l["x0"] for l in L) > 2.0
+                and (len(nl) < 2
+                     or max(l["x0"] for l in nl) - min(l["x0"] for l in nl) > 1.5
+                     or max(l["x1"] for l in nl) - min(l["x1"] for l in nl) > 3.0)):
+            u["align"] = "center"
+
+    # B) Justificado com última linha centrada (ex.: células de itens).
+    for u in units:
+        if u.get("last_align"):
+            continue
+        L = u.get("lines") or []
+        if u.get("align") != "justify" or len(L) < 3 or _hanging_indent(u):
+            continue
+        nl = L[:-1]
+        last = L[-1]
+        body_x0 = L[-2]["x0"]
+        max_x1 = max(l["x1"] for l in nl)
+        mid = (body_x0 + max_x1) / 2
+        if (last["x0"] > body_x0 + 6.0
+                and (last["x1"] - last["x0"]) < (max_x1 - body_x0) - 8.0
+                and abs((last["x0"] + last["x1"]) / 2 - mid) <= 4.0):
+            u["last_align"] = "center"
+
+    # C) Promove unidades de 2+ linhas marcadas como left dentro de coluna fortemente justificada.
+    strong_just = []
+    for v in units:
+        L = v.get("lines") or []
+        if v.get("align") != "justify" or len(L) < 3 or max(l.get("size") or 0 for l in L) >= 14:
+            continue
+        nl = L[:-1]
+        base_x0 = nl[1]["x0"] if len(nl) >= 2 else nl[0]["x0"]
+        same = [l for l in nl if abs(l["x0"] - base_x0) <= 22 and (l["x1"] - l["x0"]) > 80]
+        if len(same) < 2:
+            continue
+        sx1 = [l["x1"] for l in same]
+        mx1 = max(sx1)
+        if all(mx1 - x <= 3.0 for x in sx1) and sum(1 for x in sx1 if mx1 - x <= 1.2) >= max(1, 0.5 * len(same)):
+            strong_just.append((min(l["x0"] for l in same), mx1, v["key"].split("|")[0]))
+
+    for u in units:
+        L = u.get("lines") or []
+        if u.get("align") != "left" or len(L) < 2 or max(l.get("size") or 0 for l in L) >= 14 or leader_unit(u):
+            continue
+        cs = [(l["x0"] + l["x1"]) / 2 for l in L]
+        if max(cs) - min(cs) < 2.0 and abs(L[0]["x0"] - L[-1]["x0"]) > 1.0:
+            continue
+        if len(L) >= 3 and max(l["x0"] for l in L[1:]) - min(l["x0"] for l in L[1:]) > 4.0:
+            continue
+        if abs(L[0]["x0"] - L[1]["x0"]) > 22:
+            continue
+        ref_x0 = min(L[0]["x0"], L[1]["x0"])
+        fam0 = u["key"].split("|")[0]
+        peers = [mx for bx, mx, fm in strong_just if fm == fam0 and abs(bx - ref_x0) <= 22]
+        if not peers:
+            continue
+        col_multi = [
+            v for v in units
+            if len(v.get("lines") or []) >= 3
+            and max(l.get("size") or 0 for l in v["lines"]) < 14
+            and v["key"].split("|")[0] == fam0
+            and abs(min(v["lines"][0]["x0"], v["lines"][1]["x0"]) - ref_x0) <= 22
+        ]
+        if len(peers) < 0.5 * max(1, len(col_multi)):
+            continue
+        colr = statistics.median(peers)
+        if all(abs(l["x1"] - colr) <= 3.0 and (l["x1"] - l["x0"]) > 80 for l in L[:-1]):
+            u["align"] = "justify"
+    # C2) Introdução larga de 2 linhas acima de tabela (ex.: largura cheia >280 pt sem pares de 3+ linhas).
+    for u in units:
+        L = u.get("lines") or []
+        if u.get("align") != "left" or len(L) != 2 or max(l.get("size") or 0 for l in L) >= 14 or leader_unit(u):
+            continue
+        w0 = L[0]["x1"] - L[0]["x0"]
+        w1 = L[1]["x1"] - L[1]["x0"]
+        if w0 > 280 and w1 > 0.85 * w0 and abs(L[0]["x0"] - L[1]["x0"]) <= 2.5:
+            u["align"] = "justify"
+
+    # D) Detecta última linha aberta/contínua encostada na margem direita (ex.: continua na coluna/página seguinte).
+    just_lines = [
+        (m, v["key"].split("|")[0])
+        for v in units
+        if v.get("align") == "justify"
+        for m in (v.get("lines") or [])
+        if (m["x1"] - m["x0"]) > 80
+    ]
+    for u in units:
+        u.pop("justify_last", None)
+        L = u.get("lines") or []
+        if u.get("align") != "justify" or u.get("last_align") == "center" or not L:
+            continue
+        last = L[-1]
+        if (last["x1"] - last["x0"]) <= 80:
+            continue
+        same_col = [l["x1"] for l in L[:-1] if abs(l["x0"] - last["x0"]) <= 25 and (l["x1"] - l["x0"]) > 80]
+        if same_col:
+            col_r = max(same_col)
+        else:
+            fam0 = u["key"].split("|")[0]
+            peer_r = [m["x1"] for m, fm in just_lines if fm == fam0 and abs(m["x0"] - last["x0"]) <= 25]
+            col_r = max(peer_r) if peer_r else None
+        if col_r is None or last["x1"] < col_r - 3.5:
+            continue
+        pt_plain = plain_unit_text(u).rstrip()
+        if pt_plain and not pt_plain.endswith(TERM):
+            u["justify_last"] = True
+
+    # E) Tab stop de marcador Unicode (ex.: "•\t" com recuo deslocado).
+    for u in units:
+        u.pop("bullet_tab", None)
+        L = u.get("lines") or []
+        if u.get("bullet") or not L:
+            continue
+        l0 = L[0]
+        raw0 = (l0.get("raw") or "").lstrip()
+        bbs = l0.get("bboxes") or []
+        if raw0.startswith(UNICODE_BULLETS) and len(bbs) >= 2:
+            tab_w = round(bbs[1][0] - l0["x0"], 2)
+            if 6.0 <= tab_w <= 30.0:
+                u["bullet_tab"] = tab_w
+    # Herda tab stop em linhas cujo raw veio só com "•\t" (sem segundo bbox na extração).
+    for u in units:
+        if u.get("bullet") or u.get("bullet_tab") or not u.get("lines"):
+            continue
+        l0 = u["lines"][0]
+        raw0 = (l0.get("raw") or "").lstrip()
+        if raw0.startswith(UNICODE_BULLETS):
+            peers = [
+                v["bullet_tab"]
+                for v in units
+                if v is not u and v.get("bullet_tab") and v.get("lines")
+                and abs(v["lines"][0]["x0"] - l0["x0"]) <= 4.0
+            ]
+            if peers:
+                u["bullet_tab"] = statistics.median(peers)
+
+    # F) Política de hifenização por unidade segundo o estilo do parágrafo EN.
+    def _hyph_rate(align_name):
+        multi = [
+            v for v in units
+            if v.get("align") == align_name
+            and len(v.get("lines") or []) >= 2
+            and max(l.get("size") or 0 for l in v["lines"]) < 14
+        ]
+        if not multi:
+            return 0.0
+        return sum(1 for v in multi if unit_en_hyph(v)) / len(multi)
+
+    just_rate = _hyph_rate("justify")
+    left_rate = _hyph_rate("left")
+    for u in units:
+        L = u.get("lines") or []
+        if max((l.get("size") or 0 for l in L), default=0) >= 14:
+            u["hyph_mode"] = "off"
+        elif u.get("align") in ("center", "right") or leader_unit(u):
+            u["hyph_mode"] = "emergency"
+        elif u.get("align") == "justify":
+            u["hyph_mode"] = "full" if (unit_en_hyph(u) or just_rate >= 0.25) else "emergency"
+        else:
+            u["hyph_mode"] = "full" if (unit_en_hyph(u) or left_rate >= 0.30) else "emergency"
+
+def _pack_chars(ch_list, suffix_hyphen=False):
+    out = []
+    for ch, k in ch_list:
+        if out and out[-1][1] == k:
+            out[-1][0] += ch
+        else:
+            out.append([ch, k])
+    if suffix_hyphen and out:
+        out[-1][0] += "-"
+    return out
+
 def hyph_split(word, meas, avail):
-    """tenta quebrar a palavra (lista de pedaços) com hífen para caber em avail"""
-    txt = "".join(t for t, k in word)
-    core = re.match(r"^([^\wÀ-ÿ]*)([\wÀ-ÿ]+)(.*)$", txt)
-    if not core or len(core.group(2)) < 6 or len(word) != 1: return None
-    k = word[0][1]
+    """Tenta quebrar a palavra (composta, estilizada ou com pontuação) para caber em avail."""
+    if any(t in meas.icons for t, _ in word):
+        return None
+    chars = [(ch, k) for t, k in word for ch in t]
+    txt = "".join(ch for ch, _ in chars)
+    core_m = re.match(r"^([^\wÀ-ÿ]*)([A-Za-zÀ-ÿ]+(?:-[A-Za-zÀ-ÿ]+)*)([^\wÀ-ÿ]*)$", txt)
+    if not core_m or len(core_m.group(2)) < 5:
+        return None
+    pre_len = len(core_m.group(1))
+    core = core_m.group(2)
+    cands = []
+    for hm in re.finditer(r"-", core):
+        pos = hm.start()
+        if pos >= 2 and len(core) - (pos + 1) >= 2:
+            cands.append((pre_len + pos + 1, False))
+    seg_off = 0
+    for seg in core.split("-"):
+        if len(seg) >= 5:
+            for a, b in dic.iterate(seg.lower()):
+                if len(a) >= 2 and len(b) >= 3 and not (a[-1] == "a" and b[0] == "a"):
+                    cands.append((pre_len + seg_off + len(a), True))
+        seg_off += len(seg) + 1
     best = None
-    for a, b in dic.iterate(core.group(2)):
-        left = core.group(1) + a + "-"
-        right = b + core.group(3)
-        if len(a) < 3 or len(b) < 3: continue
-        if meas.piece_w(left, k) <= avail:
-            if best is None or len(left) > len(best[0]): best = (left, right)
-    if best: return [[best[0], k]], [[best[1], k]]
-    return None
+    best_w = -1.0
+    for idx, add_h in sorted(set(cands)):
+        left_w = _pack_chars(chars[:idx], suffix_hyphen=add_h)
+        right_w = _pack_chars(chars[idx:], suffix_hyphen=False)
+        if not left_w or not right_w:
+            continue
+        lw = meas.word_w(left_w)
+        if lw <= avail + 0.15 and lw > best_w:
+            best = (left_w, right_w)
+            best_w = lw
+    return best
 
 def _page_gutters(pno):
     if not GUTTERS:
@@ -595,6 +879,7 @@ def _page_badges(page):
 
 # ---------- geometria das vagas ----------
 def build_slots(units, page_w, vlines=None, badges=None):
+    normalize_paragraph_styles(units, vlines=vlines, page_w=page_w)
     pno = int(units[0]["uid"][1:4]) if units and re.match(r"^p\d{3}", units[0].get("uid", "")) else None
     gutters = _page_gutters(pno)
     slots = []
@@ -650,7 +935,12 @@ def build_slots(units, page_w, vlines=None, badges=None):
         if len(near) < 2:
             continue
         near_rights = [t["right"] for t in near]
-        if max(near_rights) - min(near_rights) > 24:
+        max_nr = max(near_rights)
+        if max_nr - min(near_rights) > 24:
+            near_full = [r for r in near_rights if r >= max_nr - 24]
+            if len(near_full) < 2 or "#" not in u["uid"] or u.get("align") not in ("left", "justify"):
+                continue
+            s["right"] = max(near_full + [s["right"]])
             continue
         s["right"] = max(near_rights + [s["right"]])
     if gutters is not None:
@@ -671,7 +961,7 @@ def build_slots(units, page_w, vlines=None, badges=None):
             new_r = max(s["right"], min(cb[1], col_r))
             if new_r > s["right"]:
                 s["right"] = new_r
-                if u["align"] == "justify":
+                if u["align"] == "justify" and not u.get("justify_last"):
                     u["align"] = "left"
     allL = [(l, v) for v in units for l in v["lines"]]
     for ui, u in enumerate(units):
@@ -693,9 +983,17 @@ def build_slots(units, page_w, vlines=None, badges=None):
         wants_center = (u["align"] == "center"
                         or (not _on_col and page_centered(u["lines"], page_w))
                         or col_axis is not None)
-        if wants_center and gutters is not None and (u.get("pt") or "").lstrip().startswith(('<s k="s31">•</s>', "•")):
+        if wants_center and (
+            u.get("bullet_tab")
+            or (gutters is not None and (u.get("pt") or "").lstrip().startswith(('<s k="s31">•</s>', "•")))
+        ):
             wants_center = False
             u["align"] = "left"
+        if wants_center and "#" in u["uid"] and u["align"] == "left" and len(u["lines"]) == 1:
+            l0 = u["lines"][0]
+            if any(v.get("bullet_tab") and v.get("lines") and abs(v["lines"][0]["x0"] + v["bullet_tab"] - l0["x0"]) <= 3.0
+                   for v in units if v is not u):
+                wants_center = False
         if wants_center and gutters is not None and len(u["lines"]) == 1:
             l0 = u["lines"][0]
             cb0 = _col_bounds(l0["x0"], l0["x1"], gutters, page_w)
@@ -761,7 +1059,7 @@ def build_slots(units, page_w, vlines=None, badges=None):
         lim = max([l["x1"] + 0.35 * w] + near) if near else l["x1"] + 0.5 * w
         cx = (l["x0"] + l["x1"]) / 2
         cb = _col_bounds(l["x0"], l["x1"], gutters, page_w)
-        if cb is not None:
+        if cb is not None and not _on_col and not u.get("bullet_tab"):
             # Coluna estreita centrada (ex.: Name/DC em tabela): ≥3 rótulos 1-linha
             # compartilham o mesmo eixo cx com x0 distintos e coluna vizinha à direita.
             col_peers = [m for m, v in allL if v is not u and len(v["lines"]) == 1
@@ -889,6 +1187,12 @@ def build_slots(units, page_w, vlines=None, badges=None):
             ]
             if right_hdrs:
                 s["right"] = min(s["right"], min(right_hdrs) - 18.0)
+    # Re-sincroniza hyph_mode se build_slots promoveu a unidade para center/right.
+    for u in units:
+        if max((l.get("size") or 0 for l in (u.get("lines") or [])), default=0) >= 14:
+            u["hyph_mode"] = "off"
+        elif u.get("align") in ("center", "right") or leader_unit(u):
+            u["hyph_mode"] = "emergency"
     return slots
 
 def free_rects(page, units):
@@ -1037,7 +1341,7 @@ def add_extension(slots, units, occ, page_h, vlines=None, hlines=None):
                     sib_sz = sib_m["size"]
                     sib_above = sib_sz * 0.72
                     sib_below = sib_sz * 0.18
-                    if (sib_m["base"] - ht) >= 1.3 * size:
+                    if sib_u.get("pt") is not None and (sib_m["base"] - ht) >= 1.3 * size:
                         sib_target = ht + sib_above + 1.0
                         for idx_out in range(len(out) - 1, -1, -1):
                             if out[idx_out].get("u") is not None and units[out[idx_out]["u"]] is sib_u:
@@ -1327,7 +1631,7 @@ MICRO_TIERS = (
     (0.74, -0.024),
 )
 
-def _layout_unit(units, ui, sl, anchor_ui, start, scale, pitch, anyjump, hlines, ws_fac, tr_em):
+def _layout_unit(units, ui, sl, anchor_ui, start, scale, pitch, anyjump, hlines, ws_fac, tr_em, force_hyph=False):
     u = units[ui]
     unit_sc = key_is_smallcaps(u["key"])
     if u.get("letter_space") is not None or (
@@ -1338,6 +1642,7 @@ def _layout_unit(units, ui, sl, anchor_ui, start, scale, pitch, anyjump, hlines,
                 u.get("letter_space"), u.get("word_space"), ws_fac=ws_fac, tr_em=tr_em)
     ws, gap_kinds = words(u["pt"], u["key"], caps=unit_sc)
     is_leader = leader_unit(u)
+    hyph_mode = "full" if force_hyph else u.get("hyph_mode", "full")
     i = start
     first = True
     u_out = []
@@ -1353,20 +1658,29 @@ def _layout_unit(units, ui, sl, anchor_ui, start, scale, pitch, anyjump, hlines,
         avail = s["right"] - s["left"] - off
         if owner != ui:
             avail = max(avail, sl[anchor_ui]["right"] - sl[anchor_ui]["left"] - off)
+        lead_bullet = None
+        line_x = s["left"] + off
+        line_avail = avail
+        if first and u.get("bullet_tab") and ws and "".join(t for t, _ in ws[0]) in UNICODE_BULLETS:
+            lead_bullet = (ws.pop(0), line_x)
+            if gap_kinds:
+                gap_kinds.pop(0)
+            line_x += u["bullet_tab"]
+            line_avail -= u["bullet_tab"]
         if is_leader:
             parts = leader_parts(u["pt"])
             if parts:
                 title, num = parts
                 tw = meas.piece_w(title, u["key"])
                 nw = meas.piece_w(num, u["key"])
-                gap = avail - tw - nw
+                gap = line_avail - tw - nw
                 if gap < meas.space_w(u["key"]) * 0.5:
                     return None, i
                 line = [[[title, u["key"]]], [[num, u["key"]]]]
                 wsum = tw + nw
                 slot = s
                 u_out.append({"slot": slot, "u": u, "words": line, "gaps": ["letter"],
-                              "x": slot["left"] + off, "avail": avail,
+                              "x": line_x, "avail": line_avail,
                               "last": True, "first": first, "meas": meas, "wsum": wsum,
                               "leader": {"title": title, "num": num}})
                 ws = []; gap_kinds = []
@@ -1379,15 +1693,16 @@ def _layout_unit(units, ui, sl, anchor_ui, start, scale, pitch, anyjump, hlines,
             ww = meas.word_w(w)
             gkind = gap_kinds[0] if line and gap_kinds else "letter"
             sp = meas.gap_w(u["key"], gkind) * (0.8 if (u["align"] == "justify" and gkind == "letter" and ws_fac == 1.0) else 1) if line else 0
-            if wsum + sp + ww <= avail + 0.3:
+            if wsum + sp + ww <= line_avail + 0.3:
                 if line:
                     line_gaps.append(gkind)
                     if gap_kinds: gap_kinds.pop(0)
                 line.append(w); wsum += sp + ww; ws.pop(0)
             else:
                 h = None
-                if max(l.get("size") or 0 for l in u["lines"]) < 14:
-                    h = hyph_split(w, meas, avail - wsum - sp)
+                allow_hyph = (hyph_mode == "full") or (hyph_mode == "emergency" and not line and ww > line_avail + 0.3)
+                if allow_hyph and max(l.get("size") or 0 for l in u["lines"]) < 14:
+                    h = hyph_split(w, meas, line_avail - wsum - sp)
                 if h:
                     if line:
                         line_gaps.append(gkind)
@@ -1403,9 +1718,13 @@ def _layout_unit(units, ui, sl, anchor_ui, start, scale, pitch, anyjump, hlines,
             slot = dict(s)
             slot["right"] = max(s["right"], sl[anchor_ui]["right"])
             slot["left"] = sl[anchor_ui]["left"]
-        u_out.append({"slot": slot, "u": u, "words": line, "gaps": line_gaps,
-                      "x": slot["left"] + off, "avail": avail,
-                      "last": last, "first": first, "meas": meas, "wsum": wsum})
+            line_x = slot["left"] + off + (u["bullet_tab"] if lead_bullet is not None else 0)
+        ln_rec = {"slot": slot, "u": u, "words": line, "gaps": line_gaps,
+                  "x": line_x, "avail": line_avail,
+                  "last": last, "first": first, "meas": meas, "wsum": wsum}
+        if lead_bullet is not None:
+            ln_rec["lead_bullet"] = (lead_bullet[0], slot["left"] + off)
+        u_out.append(ln_rec)
         first = False
         i += 1
     for ln in u_out:
@@ -1434,14 +1753,19 @@ def layout_flow(units, idxs, slots_all, scale, pitch, anyjump=False, hlines=None
             return None
         best_res = None
         fallback_res = None
-        for ws_fac, tr_em in MICRO_TIERS:
-            u_out, end_i = _layout_unit(units, ui, sl, anchor[ui], start, scale, pitch, anyjump, hlines, ws_fac, tr_em)
-            if u_out is not None:
-                if fallback_res is None:
-                    fallback_res = (u_out, end_i)
-                if end_i <= last_own[ui] + 1:
-                    best_res = (u_out, end_i)
-                    break
+        can_force_hyph = (u.get("hyph_mode") == "emergency" and u.get("align") in ("left", "justify"))
+        hyph_passes = (False, True) if can_force_hyph else (False,)
+        for f_hyph in hyph_passes:
+            for ws_fac, tr_em in MICRO_TIERS:
+                u_out, end_i = _layout_unit(units, ui, sl, anchor[ui], start, scale, pitch, anyjump, hlines, ws_fac, tr_em, force_hyph=f_hyph)
+                if u_out is not None:
+                    if fallback_res is None:
+                        fallback_res = (u_out, end_i)
+                    if end_i <= last_own[ui] + 1:
+                        best_res = (u_out, end_i)
+                        break
+            if best_res is not None:
+                break
         chosen = best_res if best_res is not None else fallback_res
         if chosen is None:
             return None
@@ -1494,19 +1818,38 @@ def line_nat(ln):
     gaps = line_gaps(ln)
     return sum(meas.word_w(w) for w in wds) + sum(meas.gap_w(u["key"], g) for g in gaps)
 
-def pen(ln):
+def pen_ex(ln):
     u, meas, s, wds = ln["u"], ln["meas"], ln["slot"], ln["words"]
     nat = line_nat(ln)
-    x, extra = ln["x"], 0
-    gaps = line_gaps(ln)
-    if u["align"] == "justify" and not ln["last"] and len(wds)>1:
-        extra = (ln["avail"]-nat)/(len(wds)-1)
-        if extra > meas.space_w(u["key"])*3: extra = 0
+    x, extra, j_tr, n_tr = ln["x"], 0.0, 0.0, 0
+    do_justify = (u["align"] == "justify" and len(wds) > 1 and (not ln["last"] or u.get("justify_last")))
+    if do_justify:
+        z, _ = kparts(u["key"])
+        nat_sp = font_for(u["key"]).text_length(" ", z * meas.s)
+        deficit = ln["avail"] - nat
+        extra = deficit / (len(wds) - 1)
+        if extra < 0:
+            min_extra = 0.45 * nat_sp - meas.space_w(u["key"])
+            if extra < min_extra:
+                extra = min_extra
+        elif extra > nat_sp * 1.4:
+            n_tr = sum(max(0, len(t) - 1) for w in wds for t, _ in w if t not in meas.icons)
+            if n_tr > 0:
+                j_tr = min(0.025 * z * meas.s, max(0.0, (deficit - (len(wds) - 1) * nat_sp * 1.1) / n_tr))
+                extra = (deficit - n_tr * j_tr) / (len(wds) - 1)
+            if extra > nat_sp * 5.0 and deficit > ln["avail"] * 0.40:
+                extra, j_tr, n_tr = 0.0, 0.0, 0
+    elif u["align"] == "justify" and ln["last"] and u.get("last_align") == "center":
+        x = (s["left"] + s["right"] - nat) / 2
     elif u["align"] == "center":
-        x = (s["left"]+s["right"]-nat)/2
+        x = (s["left"] + s["right"] - nat) / 2
     elif u["align"] == "right":
-        x = s["right"]-nat
-    return x, extra, x+nat+(len(wds)-1)*extra
+        x = s["right"] - nat
+    return x, extra, j_tr, x + nat + (len(wds) - 1) * extra + n_tr * j_tr
+
+def pen(ln):
+    x, extra, _, x_end = pen_ex(ln)
+    return x, extra, x_end
 
 
 def frame_offsets(lines, frames):
@@ -1527,10 +1870,10 @@ def frame_offsets(lines, frames):
     return offsets
 
 
-def append_piece(tw, f, x, y, t, z, meas, k, wi=0, strokes=None):
+def append_piece(tw, f, x, y, t, z, meas, k, wi=0, strokes=None, extra_tr=0.0):
     sp = stroke_for(k) if strokes is not None else None
     ffile = FD + _font_file(k) if sp else None
-    tr = meas.eff_tr(k)
+    tr = meas.eff_tr(k) + extra_tr
     if meas.piece_sc(k):
         zz = z * meas.s * SC_FAKE
         for ci, ch in enumerate(t):
@@ -1590,7 +1933,7 @@ def draw_lines(page, lines):
         if ln.get("leader"):
             draw_leader_line(page, ln, tws)
             continue
-        x, extra, _ = pen(ln)
+        x, extra, j_tr, _ = pen_ex(ln)
         x += ln.get("dx",0)
         y = s["base"]
         if "marker" in ln:
@@ -1598,6 +1941,18 @@ def draw_lines(page, lines):
             bz, bcol = kparts(bk)
             tw = tws.setdefault(bcol, pymupdf.TextWriter(page.rect))
             tw.append((bx, by), glyph, font=font_for(bk), fontsize=bz)
+        if "lead_bullet" in ln:
+            lb_pieces, bx = ln["lead_bullet"]
+            bx += ln.get("dx", 0)
+            for t, k in lb_pieces:
+                if t in meas.icons:
+                    inline_art.draw(page, meas.icons[t], bx, y)
+                    bx += meas.piece_w(t, k)
+                    continue
+                z, col = kparts(k)
+                f = font_for(k)
+                tw = tws.setdefault(col, pymupdf.TextWriter(page.rect))
+                bx = append_piece(tw, f, bx, y, t, z, meas, k, 0, strokes, extra_tr=0.0)
         gaps = line_gaps(ln)
         for wi, w in enumerate(wds):
             for t, k in w:
@@ -1608,7 +1963,7 @@ def draw_lines(page, lines):
                 z, col = kparts(k)
                 f = font_for(k)
                 tw = tws.setdefault(col, pymupdf.TextWriter(page.rect))
-                x = append_piece(tw, f, x, y, t, z, meas, k, wi, strokes)
+                x = append_piece(tw, f, x, y, t, z, meas, k, wi, strokes, extra_tr=j_tr)
             if wi < len(wds) - 1:
                 x += meas.gap_w(u["key"], gaps[wi] if wi < len(gaps) else "letter") + extra
     if strokes:

@@ -29,4 +29,10 @@ p124u005: Um dia depois... <s k="s33">Saqueadores da Terra Parda</s> atravessara
   p147u007#2: Scepa é morto
   ```
   Cada `#n` corresponde à n-ésima linha original (começando em 0). Também serve para forçar quebra em títulos.
+- **Unidade com vários parágrafos ou itens com marcador agrupados (`uid#a-b`):** quando a extração juntou parágrafos corridos ou itens de lista no mesmo uid, separe por **faixa de linhas** (`#a-b`), não linha a linha (`#n`). Assim cada item reflui como parágrafo completo, mantendo alinhamento justificado, hifenização e recuo deslocado do original.
+  ```
+  p016u010#0-5: <s k="s31">•</s> <s k="s35">Golpe Rápido de Curta Distância:</s> Atacar até duas vezes...
+  p016u010#6-11: <s k="s31">•</s> <s k="s35">Golpe Rápido à Distância:</s> Com arco ou besta...
+  ```
+  Linhas dentro da faixa são inclusivas (0-indexadas) e não podem se sobrepor. O `#n` continua valendo para linhas isoladas e células independentes.
 - **Desenho inline:** `a result of [[icon:1]], with…` → `um resultado de [[icon:1]], com…`. Mantenha cada marca na unidade (ou linha `#n`) de origem, no ponto correspondente da frase. Se o ícone separa duas unidades e não há marca, respeite essa divisão.

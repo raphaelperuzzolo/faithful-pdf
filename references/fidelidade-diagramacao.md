@@ -19,10 +19,11 @@ alvos. Exemplos de um título só ilustram a classe.
 | **Faixa de tabela** | Célula densa (ganchos 1d12 etc.): o PT pode usar a folga **acima do filete** da linha (e do próximo item; na última, até o ornamento inferior), em tamanho cheio, antes de baixar escala, sem atravessar a grade nem invadir a faixa seguinte. |
 | **Continuidade multicoluna** | Bloco que atravessa colunas no EN continua na coluna seguinte no PT. Nunca estender linha virtual no meio da unidade nem reduzir a fonte para comprimir tudo na coluna anterior e deixar buraco no topo da coluna seguinte (`col_hole` no `audit_flow.py`). |
 | **Tamanho de fonte / Microtipografia** | Reduzir o corpo tipográfico o mínimo possível. Antes de baixar `scale < 1.00`, aplicar microtipografia por unidade a 100% de altura (`MICRO_TIERS`: aperto de espaço entre palavras e tracking negativo leve). Só agrupar no mesmo segmento unidades que podem emprestar linhas entre si (`can_lend`), evitando que um rótulo apertado encolha parágrafos vizinhos. |
+| **Estilo de parágrafo (alinhamento e hifenização)** | Respeitar o estilo de cada parágrafo do EN. Texto justificado e hifenizado continua justificado e hifenizado no PT (incluindo parágrafos de 2 linhas em colunas justificadas, palavras compostas, trechos estilizados com pontuação, últimas linhas abertas que continuam na coluna ou página seguinte e células justificadas com última linha centrada). Blocos centrados, alinhados à direita ou títulos sem hifenização no EN ficam sem hifenização no PT, exceto quebra de emergência de palavra maior que a largura da vaga. Marcadores Unicode com tabulação (`•\t`) mantêm o recuo medido, sem esticar o vão depois do marcador. Quando a extração junta vários parágrafos ou itens com marcador no mesmo uid, dividir por faixa (`uid#a-b`), nunca linha a linha (`#n`). |
 
 ## Quando depurar o motor
 
-Ordem mental: **unidade → vagas → faixa de tabela → continuidade multicoluna → eixo/silhueta → ink colateral → letterspace → versalete → leaders → microtipografia**.
+Ordem mental: **unidade → vagas → estilo de parágrafo → faixa de tabela → continuidade multicoluna → eixo/silhueta → ink colateral → letterspace → versalete → leaders → microtipografia**.
 
 Encaixe de prosa longa: **faixa vertical / quebra em 2 linhas com folga → microtipografia por unidade a 100% (`MICRO_TIERS`) → redistribuição entre linhas vizinhas e ajuste textual fiel (sem omitir frases nem abrir buracos) → redução de corpo como último recurso** (conteúdo de jogo intacto).
 

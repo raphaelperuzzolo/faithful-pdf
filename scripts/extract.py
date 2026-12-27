@@ -13,6 +13,7 @@ STYLES_F = os.path.join(DATA, "styles.json")
 styles = json.load(open(STYLES_F, encoding="utf-8")) if os.path.exists(STYLES_F) else {}
 
 TERM = tuple(".!?:…”\"’)")
+UNICODE_BULLETS = ("•", "▪", "▸", "◆", "♦")
 
 def fname(s): return s["font"].split("+")[-1]
 
@@ -115,6 +116,9 @@ def page_lines(page, pno=None):
         txt = [s for s in L["spans"] if s["text"].strip() and not is_bullet_span(s)]
         L["tx0"] = txt[0]["bbox"][0] if txt else L["x0"]
         L["raw"] = "".join(s["text"] for s in L["spans"])
+        raw_l = L["raw"].lstrip()
+        L["list_start"] = (not L["bullet"]) and raw_l.startswith(UNICODE_BULLETS) and len(raw_l) > 1 and (raw_l[1].isspace() or len(L["bboxes"]) >= 2)
+        L["btext"] = L["bboxes"][1][0] if (L["list_start"] and len(L["bboxes"]) >= 2 and 6.0 <= L["bboxes"][1][0] - L["x0"] <= 30.0) else L["tx0"]
         L["size"] = snap(max(s["size"] for s in L["spans"] if s["text"].strip()))
         # folga visual entre glifos (não depende da métrica da fonte substituta).
         # Caixas que se sobrepõem (Aniron etc.) → lgap=0 (sem tracking extra).
@@ -134,6 +138,10 @@ def page_lines(page, pno=None):
             L["lgap"] = 0.0
         # Letterspace com vão de palavra maior (THE··LAND): grava 2 espaços no raw.
         ink = [c for c in chars if (c.get("c") or "").strip()]
+        lb_prefix = ""
+        if L["list_start"] and ink and ink[0]["c"] in UNICODE_BULLETS:
+            lb_prefix = ink[0]["c"] + "  "
+            ink = ink[1:]
         if len(ink) >= 4 and L["size"] >= 12:
             spans = [ink[i + 1]["bbox"][0] - ink[i]["bbox"][2] for i in range(len(ink) - 1)]
             if spans:
@@ -144,7 +152,7 @@ def page_lines(page, pno=None):
                     for i, sp in enumerate(spans):
                         parts.append("  " if sp > thr else " ")
                         parts.append(ink[i + 1]["c"])
-                    L["raw"] = "".join(parts)
+                    L["raw"] = lb_prefix + "".join(parts)
                     L["wgap"] = round(statistics.median([sp for sp in spans if sp > thr]), 4)
     gutters = _page_gutters(pno, page.rect.width)
     if gutters is None:
@@ -209,7 +217,7 @@ def process(page, pno):
             p = pitch.get(k, L["size"] * 1.4)
             gap = L["base"] - P["base"]
             column_jump = gap < 0 or abs(L["x0"] - P["x0"]) > 60
-            indent = (not column_jump) and L["tx0"] > P["tx0"] + 4 and not cur["bullet"] \
+            indent = (not column_jump) and L["tx0"] > P["tx0"] + 4 and not cur["bullet"] and not cur.get("list_start") \
                      and (nxt is None or L["tx0"] > nxt["tx0"] + 4 or abs(nxt["base"] - L["base"]) > 3 * p)
             # parágrafo anterior terminou? (linha curta + pontuação)
             prev_short = P["x1"] < max(l["x1"] for l in cur["lines"][-3:]) - 8 if len(cur["lines"]) > 1 else \
@@ -217,17 +225,18 @@ def process(page, pno):
             ended = prev_short and P["raw"].rstrip().endswith(TERM) and not P["raw"].rstrip().endswith(("-", "­"))
             cur_full = is_full(cur)
             disjoint_x = (gap >= -2) and (L["x1"] < P["x0"] - 3 or P["x1"] < L["x0"] - 3)
-            if L["bullet"]: start = True
+            if L["bullet"] or L.get("list_start"): start = True
             elif abs(gap) < 1.5: start = True  # lado a lado na mesma linha (rótulos)
             elif GUTTERS and disjoint_x: start = True
-            elif column_jump and not cur_full and not cur["bullet"]: start = True
-            elif cur["bullet"] and not column_jump and abs(L["tx0"] - cur["btext"]) < 3 and gap <= p * 1.3: start = False
-            elif cur["bullet"] and column_jump and not ended: start = False
+            elif column_jump and not cur_full and not cur["bullet"] and not cur.get("list_start"): start = True
+            elif cur.get("list_start") and not column_jump and L["tx0"] < cur["btext"] - 4: start = True
+            elif (cur["bullet"] or cur.get("list_start")) and not column_jump and abs(L["tx0"] - cur["btext"]) < 3 and gap <= p * 1.3: start = False
+            elif (cur["bullet"] or cur.get("list_start")) and column_jump and not ended: start = False
             elif indent: start = True
             elif not column_jump and gap > p * 1.35: start = True
             elif ended and (L["raw"].lstrip()[:1].isupper() or L["raw"].lstrip()[:1] in "“\"("): start = True
             else: start = False
-        elif cur is not None and not L["bullet"]:
+        elif cur is not None and not L["bullet"] and not L.get("list_start"):
             # volta a um estilo interrompido (ex.: texto corrido depois de um quadro ou em outra coluna)
             def is_open(u):
                 r = u["lines"][-1]["raw"].rstrip()
@@ -262,7 +271,7 @@ def process(page, pno):
                 elif lower or midsent or follow:
                     U["lines"].append(L); continue
         if start:
-            cur = {"k": k, "lines": [L], "bullet": L["bullet"], "btext": L["tx0"]}
+            cur = {"k": k, "lines": [L], "bullet": L["bullet"], "list_start": L.get("list_start", False), "btext": L.get("btext", L["tx0"])}
             units.append(cur)
         else:
             cur["lines"].append(L)
@@ -312,13 +321,43 @@ def process(page, pno):
             text = re.sub(r"\s+", " ", kept).replace("\x00", "  ").strip()
         for _ in range(3):
             text = re.sub(r'<s k="(s\d+)">([^<]*)</s>(\s*)<s k="\1">', r'<s k="\1">\2\3', text)
-        # alinhamento
+        # alinhamento e hifenização (preserva estilo de parágrafo original)
         ls = _lines
+        has_hyph = False
+        for a_l, b_l in zip(ls, ls[1:]):
+            ra = (a_l.get("raw") or "").rstrip()
+            rb = (b_l.get("raw") or "").lstrip()
+            if not ra or not rb:
+                continue
+            if ra.endswith(("\u00ad", "\u2010")) or (ra.endswith("-") and not ra.endswith(" -") and rb[0].islower()):
+                has_hyph = True
+                break
         x1max = max(l["x1"] for l in ls)
         align = "left"
+        last_align = None
         if len(ls) >= 2:
-            full = [l for l in ls[:-1] if any(abs(l["x1"] - m["x1"]) < 2.5 for m in ls if m is not l)]
-            if len(full) >= max(1, 0.6 * (len(ls) - 1)): align = "justify"
+            cs = [(l["x0"] + l["x1"]) / 2 for l in ls]
+            nl = ls[:-1]
+            fi = (len(ls) >= 2 and 3.0 < ls[0]["x0"] - ls[1]["x0"] < 45.0)
+            hi = (len(ls) >= 2 and 3.0 < ls[1]["x0"] - ls[0]["x0"] < 30.0)
+            if (not fi and not hi and max(cs) - min(cs) < 2.5
+                    and max(l["x0"] for l in ls) - min(l["x0"] for l in ls) > 3.0
+                    and (len(nl) < 2 or max(l["x0"] for l in nl) - min(l["x0"] for l in nl) > 2.0
+                         or max(l["x1"] for l in nl) - min(l["x1"] for l in nl) > 3.0)):
+                align = "center"
+            else:
+                full = [l for l in nl if any(abs(l["x1"] - m["x1"]) < 3.0 for m in ls if m is not l)]
+                if len(full) >= max(1, 0.6 * len(nl)):
+                    align = "justify"
+                    if len(ls) >= 3 and not hi:
+                        body_x0 = ls[-2]["x0"]
+                        max_x1 = max(l["x1"] for l in nl)
+                        mid_col = (body_x0 + max_x1) / 2
+                        last = ls[-1]
+                        if (last["x0"] > body_x0 + 6.0
+                                and (last["x1"] - last["x0"]) < (max_x1 - body_x0) - 8.0
+                                and abs((last["x0"] + last["x1"]) / 2 - mid_col) <= 4.0):
+                            last_align = "center"
         if align == "left":
             cs = [(l["x0"] + l["x1"]) / 2 for l in ls]
             if len(ls) >= 2 and max(cs) - min(cs) < 3 and max(l["x0"] for l in ls) - min(l["x0"] for l in ls) > 4:
@@ -352,18 +391,56 @@ def process(page, pno):
                             cmid = (statistics.median(body_left) + statistics.median(body_right)) / 2
                             if abs(ocx - cmid) <= 14 and x0b > statistics.median(body_left) + 6:
                                 align = "center"
-        out.append({
+        rec = {
             "uid": f"p{pno:03d}u{ui:03d}",
             "cls": sid(base_k), "key": base_k,
             "text": text, "bullet": u["bullet"],
-            "align": align,
+            "align": align, "hyph": has_hyph,
             "lines": [{"x0": round(l["x0"], 2), "tx0": round(l["tx0"], 2), "x1": round(l["x1"], 2),
                        "base": round(l["base"], 2), "size": l["size"], "raw": l["raw"].replace("­", ""),
                        **({"icons": l["icons"]} if "icons" in l else {}),
                        **({"lgap": l["lgap"]} if "lgap" in l else {}),
                        **({"wgap": l["wgap"]} if "wgap" in l else {}),
                        "bboxes": [[round(v, 2) for v in bb] for bb in l["bboxes"]]} for l in ls],
-        })
+        }
+        if last_align:
+            rec["last_align"] = last_align
+        out.append(rec)
+    # Pós-passo: unidades de 2+ linhas left dentro de coluna fortemente justificada.
+    strong_just = []
+    for v in out:
+        vl = v["lines"]
+        if v["align"] != "justify" or len(vl) < 3 or max(l["size"] for l in vl) >= 14:
+            continue
+        nl = vl[:-1]
+        bx0 = nl[1]["x0"] if len(nl) >= 2 else nl[0]["x0"]
+        same = [l for l in nl if abs(l["x0"] - bx0) <= 22 and (l["x1"] - l["x0"]) > 80]
+        if len(same) >= 2:
+            mx1 = max(l["x1"] for l in same)
+            if all(mx1 - l["x1"] <= 3.0 for l in same) and sum(1 for l in same if mx1 - l["x1"] <= 1.2) >= max(1, 0.5 * len(same)):
+                strong_just.append((min(l["x0"] for l in same), mx1, v["key"].split("|")[0]))
+    for v in out:
+        vl = v["lines"]
+        if v["align"] != "left" or len(vl) < 2 or max(l["size"] for l in vl) >= 14:
+            continue
+        cs = [(l["x0"] + l["x1"]) / 2 for l in vl]
+        if max(cs) - min(cs) < 2.0 and abs(vl[0]["x0"] - vl[-1]["x0"]) > 1.0:
+            continue
+        if len(vl) >= 3 and max(l["x0"] for l in vl[1:]) - min(l["x0"] for l in vl[1:]) > 4.0:
+            continue
+        if abs(vl[0]["x0"] - vl[1]["x0"]) > 22:
+            continue
+        ref_x0 = min(vl[0]["x0"], vl[1]["x0"])
+        fam0 = v["key"].split("|")[0]
+        peers = [mx for bx, mx, fm in strong_just if fm == fam0 and abs(bx - ref_x0) <= 22]
+        if not peers:
+            continue
+        col_multi = [o for o in out if len(o["lines"]) >= 3 and max(l["size"] for l in o["lines"]) < 14
+                     and o["key"].split("|")[0] == fam0 and abs(min(o["lines"][0]["x0"], o["lines"][1]["x0"]) - ref_x0) <= 22]
+        if len(peers) >= 0.5 * max(1, len(col_multi)):
+            colr = statistics.median(peers)
+            if all(abs(l["x1"] - colr) <= 3.0 and (l["x1"] - l["x0"]) > 80 for l in vl[:-1]):
+                v["align"] = "justify"
     return out
 
 if __name__ == "__main__":
