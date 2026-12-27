@@ -21,6 +21,7 @@ Não chama IA e não mexe no PDF.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -44,6 +45,7 @@ def norm(s: str) -> str:
     return re.sub(r"\s+", " ", strip_markup(s)).strip()
 
 
+@functools.lru_cache(maxsize=None)
 def word_re(term: str) -> re.Pattern:
     # limites que respeitam hífen/apostrofo dentro do termo
     esc = re.escape(term)
@@ -122,14 +124,23 @@ def audit_pages(a: int, b: int, glossary_path: str | None = None) -> dict:
             dst = tr[uid]
             units_checked += 1
             src_n, dst_n = norm(src), norm(dst)
+            src_check, dst_check = src_n, dst_n
+            for pe in terms:
+                if pe["pt"].casefold() == pe["en"].casefold() and " " in pe["en"].strip():
+                    pat = word_re(pe["en"])
+                    if pat.search(src_check):
+                        src_check = pat.sub(" ", src_check)
+                    if pat.search(dst_check):
+                        dst_check = pat.sub(" ", dst_check)
+            src_cf = src_check.casefold()
 
             for e in terms:
                 en, pt = e["en"], e["pt"]
-                if len(en) < 3:
+                if len(en) < 3 or en.casefold() not in src_cf:
                     continue
-                if not word_re(en).search(src_n):
+                if not word_re(en).search(src_check):
                     continue
-                en_in_dst = bool(word_re(en).search(dst_n))
+                en_in_dst = bool(word_re(en).search(dst_check))
                 pt_in_dst = bool(word_re(pt).search(dst_n)) if pt.casefold() != en.casefold() else True
                 # EN ainda visível e PT oficial diferente
                 if en_in_dst and pt.casefold() != en.casefold():
@@ -152,25 +163,52 @@ def audit_pages(a: int, b: int, glossary_path: str | None = None) -> dict:
                     ))
                 for bad in e.get("rejected") or []:
                     if len(bad) >= 3 and word_re(bad).search(dst_n):
-                        issues.append(issue(
-                            "forma_errada", page, uid,
-                            f'não usar “{bad}”; glossário manda “{pt}”',
-                            en=en, pt=pt, rejected=bad,
-                        ))
+                        dst_bad = dst_n
+                        for oe in terms:
+                            opt = oe["pt"]
+                            if len(opt) > len(bad) and word_re(bad).search(opt):
+                                dst_bad = word_re(opt).sub(" ", dst_bad)
+                        if word_re(bad).search(dst_bad):
+                            issues.append(issue(
+                                "forma_errada", page, uid,
+                                f'não usar “{bad}”; glossário manda “{pt}”',
+                                en=en, pt=pt, rejected=bad,
+                            ))
 
             src_nums = numbers(src)
             dst_nums = numbers(dst)
+            # Duplicate source rows can be extraction-layer duplicates (the TOC
+            # had Threadborn twice at identical geometry, and its duplicate was
+            # deliberately removed from PT). Only collapse them when the
+            # translation has fewer line fragments than the original.
+            source_rows = [l.get("raw", "").strip() for l in u.get("lines") or []]
+            source_rows = [row for row in source_rows if row]
+            if (len(source_rows) > len(dst.splitlines())
+                    and len(set(source_rows)) < len(source_rows)):
+                src_nums = numbers(" ".join(dict.fromkeys(source_rows)))
             # só cobra números “de regra” (presença); ordem pode mudar na frase
             missing = []
             dst_bag = list(dst_nums)
             for n in src_nums:
-                if n in dst_bag:
-                    dst_bag.remove(n)
+                alts = [n, n.replace("–", "-").replace("—", "-")]
+                if "," in n and "." not in n:
+                    alts.append(n.replace(",", "."))
+                if "." in n and "," not in n:
+                    alts.append(n.replace(".", ","))
+                found = next((a for a in alts if a in dst_bag), None)
+                if found is not None:
+                    dst_bag.remove(found)
                 else:
-                    # equivalências simples 1–2 vs 1-2
-                    alt = n.replace("–", "-").replace("—", "-")
-                    if alt in dst_bag:
-                        dst_bag.remove(alt)
+                    # Some dense tables have adjacent cells without a separator
+                    # in the extracted source (e.g. "Construct13508" = CR 13,
+                    # page 508). Accept a split only when that glued token is
+                    # present in the source and both numeric parts are in PT.
+                    attached = re.search(rf"[A-Za-z]{re.escape(n)}(?!\d)", src_n)
+                    split = next((i for i in range(1, len(n) - 2)
+                                  if n[:i] in dst_bag and n[i:] in dst_bag), None) if attached else None
+                    if split is not None:
+                        dst_bag.remove(n[:split])
+                        dst_bag.remove(n[split:])
                     else:
                         missing.append(n)
             if missing:

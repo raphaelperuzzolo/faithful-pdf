@@ -180,7 +180,10 @@ def pack(page, units, lines, frames):
             bands.append(dict(u=u,x=x,r=r,top=part[0]["base"],end=part[-1]["base"],
                               ls=actual,single=len(parts)==1))
     moving_images = {i for f in frames.values() if f["movable"] for i in f["ids"]}
-    obstacles = [pdf.Rect(im["bbox"]) for i,im in enumerate(page.get_image_info()) if i not in moving_images]
+    obstacles = [pdf.Rect(im["bbox"]) for i,im in enumerate(page.get_image_info())
+                 if i not in moving_images and not (
+                     pdf.Rect(im["bbox"]).width > page.rect.width * 0.45 and
+                     pdf.Rect(im["bbox"]).height > page.rect.height * 0.45)]
     moving_paths = {i for u in units if u.get("pt") is not None for icon in u["icons"].values()
                     for i in icon["paths"]}
     obstacles += [d["rect"]+(-.2,-.2,.2,.2) for i,d in enumerate(page.get_drawings()) if i not in moving_paths]
@@ -218,18 +221,49 @@ def pack(page, units, lines, frames):
             if a["top"]==a["end"] and abs(a["x"]-caption["x"])<4 and \
                     0<caption["top"]-a["end"]<=1.6*caption["u"]["pitch"]:
                 pinned.add(a["u"]["uid"])
+    # Pin headings that have a horizontal rule (<hr>, vector OR raster ornament)
+    # directly underneath or above so they never detach from their divider/frame.
+    pw, ph = page.rect.width, page.rect.height
+    img_rects = [pdf.Rect(im["bbox"]) for im in page.get_image_info(xrefs=True)
+                 if im.get("xref") not in moving_images]
+    non_bg_imgs = [r for r in img_rects if not (r.width > pw * 0.8 and r.height > ph * 0.8)]
+    hr_lines = [d["rect"] for i, d in enumerate(page.get_drawings())
+                if i not in moving_paths and d["rect"].height <= 4 and d["rect"].width >= 40]
+    hr_lines += [r for r in non_bg_imgs if r.height <= 80 and r.width >= 40]
+    for b in bands:
+        u_lines = b["u"].get("lines") or []
+        em = max((l.get("size") or 0 for l in u_lines), default=0)
+        if (len(u_lines) <= 3 or em >= 13) and hr_lines:
+            top_ink = b["top"] - 0.83 * em
+            if any(((-6 <= hr.y0 - b["end"] <= 16) or (-6 <= top_ink - hr.y1 <= 16))
+                   and min(hr.x1, b["r"]) > max(hr.x0, b["x"]) for hr in hr_lines):
+                pinned.add(b["u"]["uid"])
+    callout_boxes = [d["rect"] for i, d in enumerate(page.get_drawings())
+                     if i not in moving_paths and d["rect"].height > 25 and d["rect"].width > 120
+                     and not d["rect"].contains(page.rect)]
     for b in sorted(bands,key=lambda b:b["top"]):
         u, actual = b["u"],b["ls"]
         if not actual or not b["single"] or "#" in u["uid"]:
             continue
         if any(min(ln["slot"]["right"],b["r"]) <= max(ln["slot"]["left"],b["x"]) for ln in actual):
             continue  # the fitted translation itself jumped into another column
-        if u["uid"] in pinned:
+        if u["uid"] in pinned or u.get("cell_centered"):
             continue  # never detach a table label from another cell on its row
+        if b["top"] == b["end"] and len(u.get("lines") or []) <= 2:
+            below = [c for c in bands if c["top"] > b["end"] + 0.5 and min(c["r"], b["r"]) > max(c["x"], b["x"])]
+            if below:
+                nxt = min(below, key=lambda c: c["top"])
+                if (nxt["top"] - b["end"] <= 1.6 * max(u["pitch"], nxt["u"]["pitch"])
+                        and (not nxt["single"] or nxt["u"]["uid"] in pinned or not nxt["ls"])):
+                    continue  # never detach a heading from its pinned/multi-column body
         above = [a for a in bands if a["end"]<b["top"]-.5 and min(a["r"],b["r"])>max(a["x"],b["x"])]
         if not above:
             continue
         a = max(above,key=lambda a:a["end"])
+        a_box = pdf.Rect(a["x"], a["top"] - 6, a["r"], a["end"] + 2)
+        b_box = pdf.Rect(b["x"], b["top"] - 6, b["r"], b["end"] + 2)
+        if any(cb.contains(a_box) and not cb.contains(b_box) for cb in callout_boxes):
+            continue
         gap = b["top"]-a["end"]
         if not a["ls"] or gap>3*max(a["u"]["pitch"],u["pitch"]) or \
                 any(c is not a and abs(c["end"]-a["end"])<1 for c in above):
@@ -250,13 +284,18 @@ def pack(page, units, lines, frames):
             return pdf.Rect(s["left"],s["base"]+y0,s["right"],s["base"]+y1)
         boxes = [linebox(ln) for ln in actual]
         boxes += list(frame["boxes"]) if frame else []
-        fixed = [o for o in obstacles if not o.contains(page.rect)]
+        fixed = [o for o in obstacles if not o.contains(page.rect) and not any(o.intersects(box) for box in boxes)]
         fixed += [linebox(ln) for ln in lines if ln["u"] is not u]
         for uid,f in frames.items():
             if uid!=u["uid"] and f["movable"]:
                 other = by[uid][0]
                 dy = other["slot"]["base"]-other["u"]["lines"][0]["base"]
                 fixed.extend(r+(0,dy,0,dy) for r in f["boxes"])
+        draw_boxes = [d["rect"]+(-.2,-.2,.2,.2) for i,d in enumerate(page.get_drawings()) if i not in moving_paths]
+        img_containers = [r+(-2,-2,2,2) for r in non_bg_imgs if r.height > 16 and r.width > 40]
+        containers = [o for o in draw_boxes + img_containers if not o.contains(page.rect) and all(o.contains(box) for box in boxes)]
+        if any(not o.contains(box+(0,delta,0,delta)) for o in containers for box in boxes):
+            continue
         if any((box | (box+(0,delta,0,delta))).intersects(o) for box in boxes for o in fixed):
             continue
         for ln in actual:

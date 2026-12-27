@@ -23,6 +23,8 @@ KEEP = tuple(C.get("keep_fonts", []))
 LANG = C.get("hyphen_lang", "pt_BR")
 MARGIN = C.get("side_margin", 45)
 BOTTOM = C.get("bottom_margin", 55)
+TEXT_STROKE = C.get("text_stroke", {})
+GUTTERS = C.get("column_gutters")
 
 def key_is_smallcaps(k):
     if k in SMALLCAPS:

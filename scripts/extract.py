@@ -4,7 +4,7 @@ Grava data/pNNN.json e imprime 'uid: texto' para tradução."""
 import sys, json, os, re, statistics
 import pymupdf
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from conf import SRC, DATA, FAMILIES, KEEP
+from conf import SRC, DATA, FAMILIES, KEEP, GUTTERS
 import inline_art
 
 os.makedirs(DATA, exist_ok=True)
@@ -41,7 +41,21 @@ def same_style(k1, k2):
 
 def is_bullet_span(s): return fname(s).startswith("ZapfDingbats")
 
-def page_lines(page):
+def _page_gutters(pno, width):
+    if not GUTTERS:
+        return None
+    if isinstance(GUTTERS, list):
+        return sorted(GUTTERS)
+    ps = str(pno)
+    pages = GUTTERS.get("pages") or {}
+    if ps in pages:
+        return sorted(pages[ps])
+    key = "even" if (pno is not None and pno % 2 == 0) else "odd"
+    if key in GUTTERS:
+        return sorted(GUTTERS[key])
+    return None
+
+def page_lines(page, pno=None):
     d = page.get_text("rawdict", flags=pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES)
     paths = inline_art.paths_with_bounds(page)
     claimed = set()
@@ -85,7 +99,8 @@ def page_lines(page):
                    (l["bbox"][0] - lines[-1]["x1"] < 25 and (len(lines[-1]["raw0"]) > 22 or lines[-1]["raw0"] in ("♦", "•")))):
                 L = lines[-1]; L["spans"] += spans; L["x1"] = max(L["x1"], l["bbox"][2])
                 L["bboxes"].append(list(l["bbox"])); continue
-            lines.append({"block": bi, "spans": spans, "base": base, "x0": l["bbox"][0], "x1": l["bbox"][2], "raw0": "".join(s_["text"] for s_ in spans).strip(),
+            vx0 = min(s_["bbox"][0] for s_ in vis_sp); vx1 = max(s_["bbox"][2] for s_ in vis_sp)
+            lines.append({"block": bi, "spans": spans, "base": base, "x0": vx0, "x1": vx1, "raw0": "".join(s_["text"] for s_ in spans).strip(),
                           "bboxes": [list(l["bbox"])]})
     for L in lines:
         if paths and len(L["bboxes"]) > 1:  # pieces reunited on the same visual line
@@ -130,24 +145,46 @@ def page_lines(page):
                         parts.append(ink[i + 1]["c"])
                     L["raw"] = "".join(parts)
                     L["wgap"] = round(statistics.median([sp for sp in spans if sp > thr]), 4)
-    cx = page.rect.width / 2
-    def spanning(L): return L["x0"] < cx - 20 and L["x1"] > cx + 20
-    sp = sorted([L for L in lines if spanning(L)], key=lambda L: L["base"])
+    gutters = _page_gutters(pno, page.rect.width)
+    if gutters is None:
+        cx = page.rect.width / 2
+        def spanning(L): return L["x0"] < cx - 20 and L["x1"] > cx + 20
+        sp = sorted([L for L in lines if spanning(L)], key=lambda L: L["base"])
+        rest = [L for L in lines if not spanning(L)]
+        ordered, prev_y = [], -1e9
+        bounds = [L["base"] for L in sp] + [1e9]
+        si = 0
+        for bnd in bounds:
+            band = [L for L in rest if prev_y < L["base"] <= bnd]
+            for col in (0, 1):
+                ordered += sorted([L for L in band if (L["x0"] + L["x1"]) / 2 >= cx] if col else
+                                  [L for L in band if (L["x0"] + L["x1"]) / 2 < cx], key=lambda L: (L["base"], L["x0"]))
+            if si < len(sp): ordered.append(sp[si]); si += 1
+            prev_y = bnd
+        return ordered
+    def spanning(L):
+        return any(L["x0"] < g - 15 and L["x1"] > g + 15 for g in gutters)
+    def col_of(L):
+        c = (L["x0"] + L["x1"]) / 2
+        for ci, g in enumerate(gutters):
+            if c < g:
+                return ci
+        return len(gutters)
+    sp = sorted([L for L in lines if spanning(L)], key=lambda L: (L["base"], L["x0"]))
     rest = [L for L in lines if not spanning(L)]
     ordered, prev_y = [], -1e9
     bounds = [L["base"] for L in sp] + [1e9]
     si = 0
     for bnd in bounds:
         band = [L for L in rest if prev_y < L["base"] <= bnd]
-        for col in (0, 1):
-            ordered += sorted([L for L in band if (L["x0"] + L["x1"]) / 2 >= cx] if col else
-                              [L for L in band if (L["x0"] + L["x1"]) / 2 < cx], key=lambda L: (L["base"], L["x0"]))
+        for col in range(len(gutters) + 1):
+            ordered += sorted([L for L in band if col_of(L) == col], key=lambda L: (L["base"], L["x0"]))
         if si < len(sp): ordered.append(sp[si]); si += 1
         prev_y = bnd
     return ordered
 
 def process(page, pno):
-    lines = page_lines(page)
+    lines = page_lines(page, pno)
     # passo de linha típico por estilo
     bystyle = {}
     for a, b in zip(lines, lines[1:]):
@@ -178,8 +215,10 @@ def process(page, pno):
                          P["raw"].rstrip().endswith(TERM)
             ended = prev_short and P["raw"].rstrip().endswith(TERM) and not P["raw"].rstrip().endswith(("-", "­"))
             cur_full = is_full(cur)
+            disjoint_x = (gap >= -2) and (L["x1"] < P["x0"] - 3 or P["x1"] < L["x0"] - 3)
             if L["bullet"]: start = True
             elif abs(gap) < 1.5: start = True  # lado a lado na mesma linha (rótulos)
+            elif GUTTERS and disjoint_x: start = True
             elif column_jump and not cur_full and not cur["bullet"]: start = True
             elif cur["bullet"] and not column_jump and abs(L["tx0"] - cur["btext"]) < 3 and gap <= p * 1.3: start = False
             elif cur["bullet"] and column_jump and not ended: start = False
@@ -196,7 +235,10 @@ def process(page, pno):
                 return any(same_family(skey(sp_), k) for l_ in u["lines"] for sp_ in l_["spans"] if sp_["text"].strip() and not is_bullet_span(sp_))
             def contin(u):
                 return u["bullet"] or is_full(u)
-            cands = [u for u in units[-10:] if has_fam(u) and is_open(u) and contin(u)]
+            def disjoint_with(u):
+                ul = u["lines"][-1]
+                return L["base"] >= ul["base"] - 2 and (L["x1"] < ul["x0"] - 3 or ul["x1"] < L["x0"] - 3)
+            cands = [u for u in units[-10:] if has_fam(u) and is_open(u) and contin(u) and not (GUTTERS and disjoint_with(u))]
             def dist(u): return abs((u["btext"] if u["bullet"] else u["lines"][-1]["x0"]) - L["x0"])
             U = min(reversed(cands), key=dist) if cands else None
             if U is not None and dist(U) > 40: U = cands[-1]

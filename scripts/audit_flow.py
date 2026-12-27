@@ -24,8 +24,9 @@ def letters(text):
     return "".join(c for c in text.casefold() if c.isalnum() or c in "+&")
 
 
-def printed_rows(page):
+def printed_rows(page, pno=None):
     """MuPDF can extract separate colours/fonts in separate blocks on one baseline."""
+    gutters = render._page_gutters(pno) if pno is not None else None
     groups = {}
     for b in page.get_text("rawdict", flags=0)["blocks"]:
         for line in b["lines"]:
@@ -43,7 +44,14 @@ def printed_rows(page):
             norms = letters(c["c"])
             if group and norms and abs(c["origin"][0] - group[-1]["origin"][0]) < 0.8 and group[-1]["c"] == norms[0]:
                 continue
-            if group and c["bbox"][0] - group[-1]["bbox"][2] > max(14, c["bbox"][3]-c["bbox"][1]):
+            gap = c["bbox"][0] - group[-1]["bbox"][2] if group else 0
+            cross_gutter = bool(
+                gutters
+                and group
+                and gap > 4
+                and any(group[-1]["bbox"][2] < g + 2 and c["bbox"][0] > g - 2 for g in gutters)
+            )
+            if group and (gap > max(14, c["bbox"][3]-c["bbox"][1]) or cross_gutter):
                 rows.append((y, group))
                 group = []
             group.extend((c | {"c": normalized}) for normalized in norms)
@@ -55,10 +63,20 @@ def printed_rows(page):
 def locate(rows, unit, text):
     """Consume the entire translation. Break ties between repeated labels by EN geometry."""
     text = letters(re.sub(r"<[^>]*>|\[\[icon:\d+\]\]", "", text))
+    if not text:
+        return []
     src = unit["lines"]
+    steps = [0]
+    failed = set()
     def search(pos, prev, seen):
         if pos == len(text):
             return []
+        steps[0] += 1
+        if steps[0] > 4000:
+            return None
+        state = (pos, prev[0] if prev else None, prev[1] if prev else None)
+        if state in failed:
+            return None
         choices = []
         for i, (y, chars, row) in enumerate(rows):
             if i in seen:
@@ -66,26 +84,27 @@ def locate(rows, unit, text):
             k = row.find(text[pos]) if pos == 0 else (0 if row.startswith(text[pos]) else -1)
             while k != -1:
                 length = 0
-                while k+length < len(row) and pos+length < len(text) and row[k+length] == text[pos+length]:
+                while k + length < len(row) and pos + length < len(text) and row[k + length] == text[pos + length]:
                     length += 1
-                if length and (k+length == len(row) or pos+length == len(text) or pos == 0 or k == 0):
+                if length and (k + length == len(row) or pos + length == len(text) or pos == 0 or k == 0):
                     x = chars[k]["bbox"][0]
-                    dist = min(3*abs(y-l["base"]) + abs(x-l["tx0"]) for l in src)
-                    if k or k+length < len(row):
+                    dist = min(3 * abs(y - l["base"]) + abs(x - l["tx0"]) for l in src)
+                    if k or k + length < len(row):
                         dist += 15
                     if prev:
                         py, px = prev
-                        if y < py-.1 and abs(x-px) < 70:
+                        if y < py - .1 and abs(x - px) < 70:
                             break
-                        dist += abs(x-px) * .1
+                        dist += abs(x - px) * .1
                     choices.append((-length, dist, i, k))
-                k = row.find(text[pos], k+1) if pos == 0 else -1
-        for neg, _, i, k in sorted(choices):
+                k = row.find(text[pos], k + 1) if pos == 0 else -1
+        for neg, _, i, k in sorted(choices)[:16]:
             y, chars, _ = rows[i]
             x = chars[k]["bbox"][0]
-            rest = search(pos-neg, (y, x), seen | {i})
+            rest = search(pos - neg, (y, x), seen | {i})
             if rest is not None:
-                return [(y, x, chars[k-neg-1]["bbox"][2])] + rest
+                return [(y, x, chars[k - neg - 1]["bbox"][2])] + rest
+        failed.add(state)
         return None
     result = search(0, None, set())
     if not result:
@@ -108,13 +127,20 @@ def runs(lines):
 
 
 def audit_page(en, pt, units, tr):
-    rows = printed_rows(pt)
+    pno = int(units[0]["uid"][1:4]) if units and re.match(r"^p\d{3}", units[0].get("uid", "")) else None
+    rows = printed_rows(pt, pno)
     bands = []
     for u in units:
         ls = u["lines"]
         src = runs([(l["base"], l["tx0"], l["x1"]) for l in ls])
         changed = u["uid"] in tr and tr[u["uid"]] != u["text"]
-        out = runs(locate(rows, u, tr[u["uid"]])) if changed else []
+        out = []
+        if changed:
+            try:
+                loc = locate(rows, u, tr[u["uid"]])
+                out = runs(loc) if loc else []
+            except ValueError as e:
+                print(f'aviso [locate] {e}', file=sys.stderr)
         for part in src:
             x = min(l[1] for l in part)
             printed = min(out, key=lambda p: abs(min(l[1] for l in p)-x)) if out else []

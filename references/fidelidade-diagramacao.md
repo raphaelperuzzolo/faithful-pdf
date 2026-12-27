@@ -8,7 +8,7 @@ alvos. Exemplos de um título só ilustram a classe.
 | Alvo | O que preservar do original |
 |---|---|
 | **Vaga** | Cada linha traduzida usa o retângulo medido (`x0`/`x1`/`base`) da linha EN correspondente. |
-| **Eixo** | Texto centrado no EN fica centrado no **mesmo eixo geométrico** (página, coluna tipográfica com margens simétricas, ou centro da própria linha/faixa entre filetes). Slot simétrico em torno desse eixo. Display multilinha (≥18 pt): vaga perto da largura EN (sem alargar até 1 linha), sem hifenizar, e se o PT usar menos linhas, centrar na faixa vertical EN. |
+| **Eixo** | Texto centrado no EN fica centrado no **mesmo eixo geométrico** (página, coluna tipográfica com margens simétricas, ou centro da própria linha/faixa entre filetes). Slot simétrico em torno desse eixo. Display multilinha (≥18 pt): vaga perto da largura EN (sem alargar até 1 linha), sem hifenizar, e se o PT usar menos linhas, centrar na faixa vertical EN. Com o mesmo nº de linhas, **manter as baselines EN** — não recentrar pelo ink óptico (métricas de face substituta empurram o texto contra o filete inferior). |
 | **Silhueta** | Bloco que contorna arte ou capitular mantém larguras e `x0` irregulares linha a linha; refluxo `left`/`justify` nas vagas moldadas. |
 | **Ink** | Toda unidade cujo bbox cruza a redação de outra é redesenhada (mesmo com PT = EN), para o título sob filetes / rótulo sobre display continuar completo. |
 | **Uid display** | Um cabeçalho curto de display (≥ ~14 pt) por coluna e faixa vertical = **um uid**. Continuação de prosa (frase em minúscula) pode religar colunas; título em caixa alta noutra coluna/y é unidade nova. |

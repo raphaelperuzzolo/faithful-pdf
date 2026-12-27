@@ -5,7 +5,7 @@ from collections import Counter
 import pymupdf, pyphen
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from conf import SRC, W, FD, FAMILIES, FONTMAP, DEFAULT_FONT, SMALLCAPS, BULLET_KEY, LANG, MARGIN, BOTTOM, key_is_smallcaps
+from conf import SRC, W, FD, FAMILIES, FONTMAP, DEFAULT_FONT, SMALLCAPS, BULLET_KEY, LANG, MARGIN, BOTTOM, TEXT_STROKE, GUTTERS, key_is_smallcaps
 import inline_art
 import flow_bands
 SC_FAKE = 0.8
@@ -14,16 +14,27 @@ rev = {v: k for k, v in styles.items()}
 dic = pyphen.Pyphen(lang=LANG)
 TERM = tuple(".!?:…”\"’)")
 _fc = {}
-def font_for(key):
+def _font_file(key):
     f = key.split("|")[0]
     for pre, file in FONTMAP:
-        if f.startswith(pre):
-            break
-    else:
-        file = DEFAULT_FONT
+        if key.startswith(pre) if "|" in pre else f.startswith(pre):
+            return file
+    return DEFAULT_FONT
+
+def font_for(key):
+    file = _font_file(key)
     if file not in _fc:
         _fc[file] = pymupdf.Font(fontfile=FD + file)
     return _fc[file]
+
+def stroke_for(key):
+    if not TEXT_STROKE:
+        return None
+    f = key.split("|")[0]
+    for pre, spec in TEXT_STROKE.items():
+        if key.startswith(pre) if "|" in pre else f.startswith(pre):
+            return spec
+    return None
 
 def kparts(key):
     f, z, c = key.split("|")
@@ -122,9 +133,11 @@ def column_center_axis(u, units, page_w):
     w = x1 - x0
     if dual_band_headers(u):
         return None
+    cols = _column_left_clusters(units)
+    if any(abs(x0 - cleft) <= 4 for cleft in cols) or sum(1 for v in units if v.get("lines") and abs(v["lines"][0]["x0"] - x0) <= 2.0) >= 4:
+        return None
     if abs(ocx - page_w / 2) <= 10 and w < page_w * 0.72:
         return page_w / 2
-    cols = _column_left_clusters(units)
     best = None
     for cleft in cols:
         if cleft > x0 + 8:
@@ -134,7 +147,7 @@ def column_center_axis(u, units, page_w):
             continue
         cmid = (cleft + cright) / 2
         left_pad, right_pad = x0 - cleft, cright - x1
-        if left_pad <= 6:
+        if left_pad <= (6 if display else 22):
             continue
         tol = 20 if display else 14
         if abs(ocx - cmid) <= tol and w < (cright - cleft) * 0.92 and (right_pad > 2 or display):
@@ -150,14 +163,17 @@ def column_center_axis(u, units, page_w):
                 best = (score, ocx if display else cmid)
     if best:
         return best[1]
-    if display:
+    if display and not any(abs(x0 - cleft) <= 4 for cleft in cols):
         peers = []
         for v in units:
             if v is u or len(v.get("lines") or []) > 2:
                 continue
             if max(l.get("size") or 0 for l in v["lines"]) < 14:
                 continue
-            vcx = (min(l["x0"] for l in v["lines"]) + max(l["x1"] for l in v["lines"])) / 2
+            vx0 = min(l["x0"] for l in v["lines"])
+            if abs(vx0 - x0) <= 3:
+                continue
+            vcx = (vx0 + max(l["x1"] for l in v["lines"])) / 2
             if abs(vcx - ocx) <= 3:
                 peers.append(vcx)
         if peers:
@@ -219,8 +235,8 @@ def is_letterspaced_text(text):
     parts = plain.split()
     if len(parts) < 3:
         return False
-    short = sum(1 for x in parts if len(re.sub(r"\W", "", x)) <= 2)
-    return short / len(parts) >= 0.6
+    bare_alpha = sum(1 for x in parts if len(x) == 1 and x.isalpha())
+    return bare_alpha >= 3 and bare_alpha / len(parts) >= 0.6
 
 def words(text, base, caps=False):
     """Tokeniza. Retorna (ws, gaps) onde gaps[i] precede ws[i+1]: 'letter' ou 'word'."""
@@ -302,7 +318,7 @@ def leader_parts(text):
 
 def leader_unit(u):
     plain = plain_unit_text(u)
-    if plain.count(".") >= 4:
+    if re.search(r"(?:\.\s*){4,}", plain):
         return True
     if leader_parts(plain):
         return True
@@ -356,8 +372,166 @@ def hyph_split(word, meas, avail):
     if best: return [[best[0], k]], [[best[1], k]]
     return None
 
+def _page_gutters(pno):
+    if not GUTTERS:
+        return None
+    if isinstance(GUTTERS, list):
+        return sorted(GUTTERS)
+    ps = str(pno)
+    pages = GUTTERS.get("pages") or {}
+    if ps in pages:
+        return sorted(pages[ps])
+    key = "even" if (pno is not None and pno % 2 == 0) else "odd"
+    if key in GUTTERS:
+        return sorted(GUTTERS[key])
+    return None
+
+def _col_bounds(x0, x1, gutters, page_w):
+    if not gutters:
+        return None
+    if any(x0 < g - 15 and x1 > g + 15 for g in gutters):
+        return (MARGIN, page_w - MARGIN)
+    cx = (x0 + x1) / 2
+    left_g, right_g = None, None
+    for g in gutters:
+        if cx < g:
+            right_g = g
+            break
+        left_g = g
+    cL = max(MARGIN, left_g + 4) if left_g is not None else MARGIN
+    cR = min(page_w - MARGIN, right_g - 4) if right_g is not None else page_w - MARGIN
+    return (cL, cR)
+
+def _split_vrule_icon_units(units, trans):
+    """Divide unidades de 1 linha onde [[icon:N]] é na verdade um filete vertical de tabela."""
+    out = []
+    new_trans = dict(trans)
+    for u in units:
+        if len(u.get("lines") or []) != 1:
+            out.append(u); continue
+        l = u["lines"][0]
+        icons = l.get("icons") or {}
+        if len(icons) != 1:
+            out.append(u); continue
+        marker, info = next(iter(icons.items()))
+        bb = info.get("bbox")
+        if not bb or (bb[2] - bb[0]) > 2.0 or (bb[3] - bb[1]) < 10.0:
+            out.append(u); continue
+        src_txt = u.get("text") or ""
+        pt_txt = new_trans.get(u["uid"])
+        if pt_txt is None or src_txt.count(marker) != 1 or pt_txt.count(marker) != 1:
+            out.append(u); continue
+        sl, sr = (p.strip() for p in src_txt.split(marker, 1))
+        pl, pr = (p.strip() for p in pt_txt.split(marker, 1))
+        if not (sl and sr and pl and pr):
+            out.append(u); continue
+        y0, y1 = l["bboxes"][0][1], l["bboxes"][0][3]
+        for suf, sx0, sx1, stxt, ptxt in (
+            ("_L", l["x0"], bb[0] - 1.0, sl, pl),
+            ("_R", bb[2] + 1.0, l["x1"], sr, pr),
+        ):
+            v = dict(u)
+            v["uid"] = u["uid"] + suf
+            v["text"] = stxt
+            v["lines"] = [{
+                "x0": sx0, "tx0": sx0, "x1": sx1, "base": l["base"],
+                "size": l["size"], "raw": stxt, "icons": {},
+                "lgap": l.get("lgap", 0.0),
+                "bboxes": [[sx0, y0, sx1, y1]],
+            }]
+            new_trans[v["uid"]] = ptxt
+            out.append(v)
+    return out, new_trans
+
+def _page_grid_lines(page):
+    """Extrai filetes verticais e horizontais da grade vetorial da página."""
+    vlines, hlines = [], []
+    for d in page.get_drawings():
+        r = d["rect"]
+        if r.width <= 2.5 and r.height >= 8:
+            vlines.append((r.x0, r.x1, r.y0, r.y1))
+        elif r.height <= 2.5 and r.width >= 18:
+            hlines.append((r.x0, r.x1, r.y0, r.y1))
+        else:
+            for it in d["items"]:
+                if it[0] == "l":
+                    p1, p2 = it[1], it[2]
+                    if abs(p1.x - p2.x) <= 1.5 and abs(p1.y - p2.y) >= 8:
+                        vlines.append((min(p1.x, p2.x), max(p1.x, p2.x), min(p1.y, p2.y), max(p1.y, p2.y)))
+                    elif abs(p1.y - p2.y) <= 1.5 and abs(p1.x - p2.x) >= 18:
+                        hlines.append((min(p1.x, p2.x), max(p1.x, p2.x), min(p1.y, p2.y), max(p1.y, p2.y)))
+                elif it[0] == "re":
+                    rr = it[1]
+                    if rr.contains(page.rect) or rr.width < 18 or rr.height < 8:
+                        continue
+                    if d.get("color") is not None:
+                        vlines.append((rr.x0, rr.x0, rr.y0, rr.y1))
+                        vlines.append((rr.x1, rr.x1, rr.y0, rr.y1))
+                        hlines.append((rr.x0, rr.x1, rr.y0, rr.y0))
+                        hlines.append((rr.x0, rr.x1, rr.y1, rr.y1))
+                    elif rr.height <= 120:
+                        hlines.append((rr.x0, rr.x1, rr.y0, rr.y0))
+                        hlines.append((rr.x0, rr.x1, rr.y1, rr.y1))
+    return vlines, hlines
+
+def _enclosing_vcell(l, vlines, page_w):
+    if not vlines:
+        return (None, None)
+    y_mid = l["base"] - 0.3 * l["size"]
+    lefts = [v[1] for v in vlines if v[2] - 2 <= y_mid <= v[3] + 2 and v[1] <= l["x0"] + 2]
+    rights = [v[0] for v in vlines if v[2] - 2 <= y_mid <= v[3] + 2 and v[0] >= l["x1"] - 2]
+    if not lefts or not rights:
+        return (None, None)
+    vl, vr = max(lefts), min(rights)
+    if vr - vl >= page_w * 0.85 or vr - vl <= 4:
+        return (None, None)
+    return (vl, vr)
+
+def _enclosing_hcell(l, hlines, page_h):
+    if not hlines:
+        return (None, None)
+    x0, x1 = l["x0"], l["x1"]
+    y_mid = l["base"] - 0.3 * l["size"]
+    min_ov = min(6.0, max(1.0, (x1 - x0) * 0.5))
+    tops = [h[3] for h in hlines if (min(h[1], x1) - max(h[0], x0)) > min_ov and h[3] <= y_mid]
+    bots = [h[2] for h in hlines if (min(h[1], x1) - max(h[0], x0)) > min_ov and h[2] >= l["base"] - 0.5]
+    if not tops or not bots:
+        return (None, None)
+    ht, hb = max(tops), min(bots)
+    if hb - ht >= page_h * 0.45 or hb - ht <= 4:
+        return (None, None)
+    return (ht, hb)
+
+def _crosses_hline(a, b, hlines):
+    if not hlines:
+        return False
+    # Salto de coluna (rodapé → topo da próxima coluna) não atravessa filete de tabela.
+    if abs(b["left"] - a["left"]) > 40 and b["base"] < a["base"] - 50:
+        return False
+    y_lo, y_hi = min(a["base"], b["base"]) + 1.0, max(a["base"], b["base"]) - 1.0
+    if y_lo >= y_hi:
+        return False
+    x_lo, x_hi = min(a["left"], b["left"]), max(a["right"], b["right"])
+    for hx0, hx1, hy0, hy1 in hlines:
+        hy = (hy0 + hy1) / 2
+        if y_lo < hy < y_hi and (min(hx1, x_hi) - max(hx0, x_lo)) > 4.0:
+            return True
+    return False
+
+def _page_badges(page):
+    """Detecta círculos numerados sobrepostos (ex.: legendas 1–10 da ficha p004)."""
+    badges = []
+    for d in page.get_drawings():
+        r = d["rect"]
+        if (18 <= r.width <= 35 and 18 <= r.height <= 35 and abs(r.width - r.height) < 3
+                and d.get("fill") is not None and d.get("color") is not None):
+            badges.append(r)
+    return badges
+
 # ---------- geometria das vagas ----------
-def build_slots(units, page_w):
+def build_slots(units, page_w, vlines=None, badges=None):
+    pno = int(units[0]["uid"][1:4]) if units and re.match(r"^p\d{3}", units[0].get("uid", "")) else None
+    gutters = _page_gutters(pno)
     slots = []
     for ui, u in enumerate(units):
         L = u["lines"]
@@ -381,9 +555,24 @@ def build_slots(units, page_w):
         mine = [s for s in slots if s["u"] == ui]
         if len(mine) < 2:
             continue
-        wide = max(s["right"] for s in mine)
+        groups = []
         for s in mine:
-            s["right"] = wide
+            for grp in groups:
+                if abs(s["left"] - grp[0]["left"]) < 45:
+                    grp.append(s)
+                    break
+            else:
+                groups.append([s])
+        for grp in groups:
+            if len(grp) < 2:
+                continue
+            wide = max(s["right"] for s in grp)
+            if gutters is not None:
+                cb_g = _col_bounds(grp[0]["left"], wide, gutters, page_w)
+                if cb_g is not None:
+                    wide = min(wide, cb_g[1])
+            for s in grp:
+                s["right"] = max(s["right"], wide) if gutters is None else wide
     for i, s in enumerate(slots):
         u = units[s["u"]]
         if leader_unit(u) or irregular_widths(u):
@@ -399,6 +588,26 @@ def build_slots(units, page_w):
         if max(near_rights) - min(near_rights) > 24:
             continue
         s["right"] = max(near_rights + [s["right"]])
+    if gutters is not None:
+        all_lines_units = [(m, v) for v in units for m in v["lines"]]
+        for ui, u in enumerate(units):
+            if "#" not in u["uid"] or len(u["lines"]) != 1 or leader_unit(u):
+                continue
+            l = u["lines"][0]
+            if vlines and _enclosing_vcell(l, vlines, page_w)[0] is not None:
+                continue
+            if any(v is not u and abs(m["base"] - l["base"]) < 2.0 and m["x0"] > l["x1"] + 2.0 for m, v in all_lines_units):
+                continue
+            cb = _col_bounds(l["x0"], l["x1"], gutters, page_w)
+            if cb is None:
+                continue
+            s = next(t for t in slots if t["u"] == ui)
+            col_r = max((m["x1"] for m, _ in all_lines_units if abs(m["x0"] - l["x0"]) < 30 and m["x1"] <= cb[1] + 1), default=cb[1])
+            new_r = max(s["right"], min(cb[1], col_r))
+            if new_r > s["right"]:
+                s["right"] = new_r
+                if u["align"] == "justify":
+                    u["align"] = "left"
     allL = [(l, v) for v in units for l in v["lines"]]
     for ui, u in enumerate(units):
         if u["align"] == "justify" or leader_unit(u):
@@ -412,9 +621,32 @@ def build_slots(units, page_w):
         _display = max(l.get("size") or 0 for l in u["lines"]) >= 18
         same_left = (len(u["lines"]) > 1 and not _display and not _short_centered and
                      (_short_flush or _near_left))
+        _cols = _column_left_clusters(units)
+        _ux0 = min(l["x0"] for l in u["lines"])
+        _on_col = any(abs(_ux0 - c) <= 4 for c in _cols) or sum(1 for v in units if v.get("lines") and abs(v["lines"][0]["x0"] - _ux0) <= 2.0) >= 4
         col_axis = column_center_axis(u, units, page_w)
-        wants_center = (u["align"] == "center" or page_centered(u["lines"], page_w)
+        wants_center = (u["align"] == "center"
+                        or (not _on_col and page_centered(u["lines"], page_w))
                         or col_axis is not None)
+        if wants_center and gutters is not None and (u.get("pt") or "").lstrip().startswith(('<s k="s31">•</s>', "•")):
+            wants_center = False
+            u["align"] = "left"
+        if wants_center and gutters is not None and len(u["lines"]) == 1:
+            l0 = u["lines"][0]
+            cb0 = _col_bounds(l0["x0"], l0["x1"], gutters, page_w)
+            if cb0 is not None and abs(l0["x0"] - cb0[0]) <= 6.0 and (cb0[1] - l0["x1"]) > 60:
+                wants_center = False
+                u["align"] = "left"
+        if wants_center and vlines:
+            l0 = u["lines"][0]
+            vl0, vr0 = _enclosing_vcell(l0, vlines, page_w)
+            if vl0 is not None:
+                cx0 = (l0["x0"] + l0["x1"]) / 2
+                lpad = l0["x0"] - vl0
+                rpad = vr0 - l0["x1"]
+                if lpad <= 8.0 and (rpad - lpad > 6.0 or abs(cx0 - (vl0 + vr0) / 2) > 6.0):
+                    wants_center = False
+                    u["align"] = "left"
         if wants_center and shaped_block(u):
             fullish = sum(1 for l in u["lines"] if (l["x1"] - l["x0"]) > 0.82 * max(
                 m["x1"] - m["x0"] for m in u["lines"])) >= max(1, len(u["lines"]) - 2)
@@ -440,7 +672,12 @@ def build_slots(units, page_w):
                 else:
                     axis = cx
                 w = l["x1"] - l["x0"]
-                room = min(axis - MARGIN, page_w - MARGIN - axis)
+                cb = _col_bounds(l["x0"], l["x1"], gutters, page_w)
+                if cb is not None:
+                    cL, cR = cb
+                    room = max(w * 0.5, min(axis - cL, cR - axis))
+                else:
+                    room = min(axis - MARGIN, page_w - MARGIN - axis)
                 if _display and len(u["lines"]) > 1:
                     half = min(room, w * 0.5 + 2)
                 else:
@@ -456,9 +693,38 @@ def build_slots(units, page_w):
         s = next(t for t in slots if t["u"] == ui)
         near = [m["x1"] for m, v in allL if v is not u and abs(m["base"] - l["base"]) < 70 and abs(m["x0"] - l["x0"]) < 25]
         w = l["x1"] - l["x0"]
-        lim = max(near) if near else l["x1"] + 0.5 * w
-        lim = min(lim, page_w - 30)
+        lim = max([l["x1"] + 0.35 * w] + near) if near else l["x1"] + 0.5 * w
         cx = (l["x0"] + l["x1"]) / 2
+        cb = _col_bounds(l["x0"], l["x1"], gutters, page_w)
+        if cb is not None:
+            # Coluna estreita centrada (ex.: Name/DC em tabela): ≥3 rótulos 1-linha
+            # compartilham o mesmo eixo cx com x0 distintos e coluna vizinha à direita.
+            col_peers = [m for m, v in allL if v is not u and len(v["lines"]) == 1
+                         and abs((m["x0"] + m["x1"]) / 2 - cx) <= 2.5
+                         and abs(m["base"] - l["base"]) < 360]
+            if len(col_peers) >= 2 and (max([l["x0"]] + [m["x0"] for m in col_peers]) - min([l["x0"]] + [m["x0"] for m in col_peers])) >= 2.0:
+                p_x0 = min([l["x0"]] + [m["x0"] for m in col_peers])
+                p_x1 = max([l["x1"]] + [m["x1"] for m in col_peers])
+                p_y0 = min([l["base"]] + [m["base"] for m in col_peers]) - 20
+                p_y1 = max([l["base"]] + [m["base"] for m in col_peers]) + 20
+                right_nbrs = [m["x0"] for m, v in allL if v is not u and m["x0"] > p_x1 + 2
+                              and p_y0 <= m["base"] <= p_y1 and abs((m["x0"] + m["x1"]) / 2 - cx) > 15]
+                left_nbrs = [m["x1"] for m, v in allL if v is not u and m["x1"] < p_x0 - 2
+                             and p_y0 <= m["base"] <= p_y1 and abs((m["x0"] + m["x1"]) / 2 - cx) > 15]
+                lim_r = min([cb[1]] + [x - 3 for x in right_nbrs])
+                lim_l = max([cb[0]] + [x + 3 for x in left_nbrs])
+                half = max(w * 0.5, min(cx - lim_l, lim_r - cx))
+                if half >= w * 0.5 + 4:
+                    u["align"] = "center"
+                    s["left"] = cx - half
+                    s["right"] = cx + half
+                    continue
+        if cb is not None:
+            lim = min(lim, cb[1])
+        elif l["x0"] < page_w * 0.45 and l["x1"] < page_w * 0.50:
+            lim = min(lim, page_w * 0.488)
+        else:
+            lim = min(lim, page_w - 30)
         mates = [m for m, v in allL if v is not u and abs(m["base"] - l["base"]) < 1.5]
         dmin = min([abs(cx - (m["x0"] + m["x1"]) / 2) for m in mates] or [1e9])
         if mates and dmin >= 90 and all(m["x1"] - m["x0"] < 30 for m in mates):
@@ -470,8 +736,10 @@ def build_slots(units, page_w):
             right_m = [m["x0"] for m in mates if m["x0"] > l["x0"] + 2]
             if right_m:
                 cap = min(right_m) - 1
+                if l["x1"] > cap + 1:
+                    cap = max(cap, l["x1"])
             else:
-                col_end = 308 if l["x0"] < 300 else page_w - MARGIN
+                col_end = cb[1] if cb is not None else (308 if l["x0"] < 300 else page_w - MARGIN)
                 cap = max(s["right"], lim, l["x0"] + max(w * 1.8, 52), min(col_end, l["x0"] + 70))
             s["left"] = l["x0"]
             s["right"] = max(l["x0"] + 8, min(cap, page_w - MARGIN))
@@ -479,18 +747,83 @@ def build_slots(units, page_w):
         if mates:
             s["right"] = max(s["right"], lim)
             continue
-        if abs(cx - page_w / 2) < 12 and w < page_w * 0.55:
+        if gutters is not None and l.get("size", 0) >= 24 and not mates and not _on_col and _enclosing_vcell(l, vlines, page_w)[0] is None:
+            u["align"] = "center"
+            half = max(w * 0.5, min(cx - MARGIN, page_w - MARGIN - cx))
+            s["left"] = cx - half
+            s["right"] = cx + half
+        elif abs(cx - page_w / 2) < 12 and w < page_w * 0.55 and not _on_col:
             u["align"] = "center"
             half = max(w * 0.75, 0.5 * w + 40)
             s["left"] = max(MARGIN, page_w / 2 - half)
             s["right"] = min(page_w - MARGIN, page_w / 2 + half)
-        elif l["x0"] > page_w * 0.6 and l["x1"] > page_w - 110:
+        elif l.get("size", 0) >= 14 and l["x0"] > page_w * 0.6 and l["x1"] > page_w - 110:
             u["align"] = "center"
-            half_max = max(w * 0.5, min(cx - MARGIN, page_w - MARGIN - cx))
+            if cb is not None:
+                half_max = max(w * 0.5, min(cx - cb[0], cb[1] - cx))
+            else:
+                half_max = max(w * 0.5, min(cx - MARGIN, page_w - MARGIN - cx))
             half = min(half_max, w * 0.5 + max(w * 0.5, 40))
             s["left"] = cx - half; s["right"] = cx + half
         else:
             s["right"] = max(s["right"], lim)
+    if vlines:
+        for ui, u in enumerate(units):
+            if leader_unit(u):
+                continue
+            u_slots = [t for t in slots if t["u"] == ui]
+            for l, s in zip(u["lines"], u_slots):
+                vl, vr = _enclosing_vcell(l, vlines, page_w)
+                if vl is None:
+                    continue
+                en_w = l["x1"] - l["x0"]
+                pad = 2.0 if (vr - vl) >= en_w + 4.0 else max(0.8, (vr - vl - en_w) / 2)
+                cell_l, cell_r = vl + pad, vr - pad
+                is_cell_centered = (
+                    u["align"] == "center"
+                    or (len(u["lines"]) == 1
+                        and abs(((l["x0"] + l["x1"]) / 2) - (vl + vr) / 2) <= 3.5
+                        and (l["x0"] - vl) >= 2.5
+                        and (vr - l["x1"]) >= 2.5
+                        and (en_w < 0.85 * (vr - vl) or (l["x0"] - vl) > 10.0))
+                )
+                if is_cell_centered:
+                    u["align"] = "center"
+                    s["left"] = cell_l
+                    s["right"] = cell_r
+                else:
+                    s["left"] = max(s["left"], cell_l)
+                    s["right"] = min(max(s["right"], l["x1"]), cell_r)
+                    if s["left"] + 8 >= s["right"]:
+                        s["left"], s["right"] = cell_l, cell_r
+    if badges:
+        for ui, u in enumerate(units):
+            if len(u.get("lines") or []) != 1:
+                continue
+            l = u["lines"][0]
+            s = next(t for t in slots if t["u"] == ui)
+            top_y, bot_y = l["base"] - 0.8 * l["size"], l["base"] + 0.25 * l["size"]
+            for b in badges:
+                if b.y1 > top_y and b.y0 < bot_y and l["x1"] < b.x0 + 1.0 and s["right"] > b.x0 - 2.0 and b.x0 > s["left"] + 16:
+                    s["right"] = min(s["right"], b.x0 - 2.0)
+                    if u["align"] == "center":
+                        # Mantém centrado dentro da área visível livre do círculo
+                        pass
+    if gutters is not None:
+        for ui, u in enumerate(units):
+            if len(u.get("lines") or []) != 1:
+                continue
+            l = u["lines"][0]
+            sz = l.get("size", 0)
+            if sz < 24:
+                continue
+            s = next(t for t in slots if t["u"] == ui)
+            right_hdrs = [
+                m["x0"] for v in units if v is not u for m in v["lines"]
+                if m["x0"] > l["x1"] + 20 and l["base"] - 0.8 * sz <= m["base"] <= l["base"] + 0.3 * sz
+            ]
+            if right_hdrs:
+                s["right"] = min(s["right"], min(right_hdrs) - 18.0)
     return slots
 
 def free_rects(page, units):
@@ -586,7 +919,7 @@ def extension_blocked(r, occ, table_band=False):
         return True
     return False
 
-def add_extension(slots, units, occ, page_h):
+def add_extension(slots, units, occ, page_h, vlines=None, hlines=None):
     """Acrescenta linhas virtuais abaixo do fim de um bloco quando há folga.
 
     Prosa de coluna: evita vão estrutural (>1.6×pitch). Célula de tabela densa:
@@ -595,6 +928,7 @@ def add_extension(slots, units, occ, page_h):
     """
     out = []
     occ = list(occ)
+    page_w = max((s["right"] for s in slots), default=0) + MARGIN
     for i, s in enumerate(slots):
         out.append(s)
         nxt = slots[i + 1] if i + 1 < len(slots) else None
@@ -603,8 +937,91 @@ def add_extension(slots, units, occ, page_h):
             continue
         size = u["lines"][0]["size"]
         p = u.get("pitch") or size * 1.4
-        if nxt is not None and same_family(units[nxt["u"]]["key"], u["key"]) and linked(s, nxt, p, False):
+        if nxt is not None and nxt["u"] is None and nxt.get("after") == s["u"]:
             continue
+        if nxt is not None and nxt["u"] is not None and same_family(units[nxt["u"]]["key"], u["key"]) and linked(s, nxt, p, False, hlines):
+            continue
+        above_ink = max(l["base"] - bb[1] for l in u["lines"] for bb in l["bboxes"])
+        below_ink = max(bb[3] - l["base"] for l in u["lines"] for bb in l["bboxes"])
+        # Wrap interno em célula de tabela (ex.: Estado de Morte, Família de Artesãos, Saque)
+        if vlines and hlines and len(u["lines"]) == 1:
+            l0 = u["lines"][0]
+            vl, vr = _enclosing_vcell(l0, vlines, page_w)
+            ht, hb = _enclosing_hcell(l0, hlines, page_h)
+            plain_pt = scrub_controls(re.sub(r"<[^>]+>", "", u["pt"] or "")).strip()
+            single_word_fits = False
+            if len(plain_pt.split()) == 1:
+                w86 = font_for(u["key"]).text_length(plain_pt, size * 0.86)
+                single_word_fits = w86 <= (s["right"] - s["left"]) + 0.3
+            is_paren_sub = plain_pt.startswith("(") and plain_pt.endswith(")") and len(plain_pt.split()) >= 2
+            p_wrap = min(p, size * (0.96 if is_paren_sub else 1.15))
+            if not single_word_fits and vl is not None and ht is not None and (hb - ht) >= 1.85 * p_wrap:
+                above_sibs = [
+                    (v, m)
+                    for v in units if v is not u and v.get("pt") != ""
+                    for m in v["lines"]
+                    if min(m["x1"], vr) - max(m["x0"], vl) > 2.0
+                    and ht + 0.5 < m["base"] < s["base"] - 1.0
+                ]
+                # Se for sub-rótulo entre parênteses (ex.: (Costelas Quebradas)) e houver 1 cabeçalho
+                # acima com folga até a linha superior da célula, desloca o cabeçalho para cima.
+                if is_paren_sub and len(above_sibs) == 1 and (hb - ht) >= 3.0 * size:
+                    sib_u, sib_m = above_sibs[0]
+                    sib_sz = sib_m["size"]
+                    sib_above = sib_sz * 0.72
+                    sib_below = sib_sz * 0.18
+                    if (sib_m["base"] - ht) >= 1.3 * size:
+                        sib_target = ht + sib_above + 1.0
+                        for idx_out in range(len(out) - 1, -1, -1):
+                            if out[idx_out].get("u") is not None and units[out[idx_out]["u"]] is sib_u:
+                                out[idx_out] = dict(out[idx_out], base=sib_target)
+                                sib_u["cell_centered"] = True
+                                above_sibs = [(sib_u, dict(sib_m, base=sib_target, bboxes=[[bb[0], sib_target - sib_above, bb[2], sib_target + sib_below] for bb in sib_m["bboxes"]]))]
+                                break
+                cell_below = [
+                    m["base"] - (m["base"] - min(bb[1] for bb in m["bboxes"])) - 0.5
+                    for v in units if v is not u and v.get("pt") != ""
+                    for m in v["lines"]
+                    if min(m["x1"], vr) - max(m["x0"], vl) > 2.0
+                    and s["base"] + 1.0 < m["base"] < hb - 0.5
+                ]
+                cell_above = [
+                    m["base"] + (max(bb[3] for bb in m["bboxes"]) - m["base"]) + 0.5
+                    for _, m in above_sibs
+                ]
+                hb_eff = min([hb] + cell_below)
+                ht_eff = max([ht] + cell_above)
+                same_band_other = any(
+                    v is not u and v.get("pt") != ""
+                    and any(
+                        min(m["x1"], vr) - max(m["x0"], vl) > 2.0
+                        and abs(m["base"] - s["base"]) <= 1.0
+                        for m in v["lines"]
+                    )
+                    for v in units
+                )
+                eff_above_ink = size * 0.72 if is_paren_sub else above_ink
+                eff_below_ink = size * 0.18 if is_paren_sub else below_ink
+                if not same_band_other and (hb_eff - ht_eff) >= 1.85 * p_wrap:
+                    # Só permite subir se não houver vizinho logo acima bloqueando
+                    cell_top_base = ht_eff + eff_above_ink + (0.6 if is_paren_sub else 0.8)
+                    usable = (hb_eff - eff_below_ink - (0.6 if is_paren_sub else 0.8)) - cell_top_base
+                    n_extra = min(2, int((usable + 0.8) / p_wrap))
+                    if n_extra >= 1:
+                        total_slots = 1 + n_extra
+                        top_ok = s["base"]
+                        if top_ok + n_extra * p_wrap > hb_eff - eff_below_ink - (0.6 if is_paren_sub else 0.8):
+                            top_ok = max(cell_top_base, hb_eff - eff_below_ink - (0.6 if is_paren_sub else 0.8) - n_extra * p_wrap)
+                        top_ok = max(top_ok, cell_top_base)
+                        s_virt0 = dict(s)
+                        s_virt0["base"] = top_ok
+                        s_virt0["cell_wrap"] = True
+                        out[-1] = s_virt0
+                        for k in range(1, total_slots):
+                            out.append({"u": None, "after": s["u"], "fam": u["key"],
+                                        "left": s["left"], "right": s["right"],
+                                        "base": top_ok + k * p_wrap, "full": False, "cell_wrap": True})
+                        continue
         table_band = compact_table_cell(u, units)
         below = [l["base"] for v in units if v is not u for l in v["lines"]
                  if l["x1"] > s["left"] and l["x0"] < s["right"] and l["base"] > s["base"] + 2]
@@ -614,8 +1031,11 @@ def add_extension(slots, units, occ, page_h):
                 continue
         base = s["base"]
         limit = page_h - BOTTOM
-        above_ink = max(l["base"] - bb[1] for l in u["lines"] for bb in l["bboxes"])
-        below_ink = max(bb[3] - l["base"] for l in u["lines"] for bb in l["bboxes"])
+        if hlines:
+            hl_below = [h[2] for h in hlines
+                        if h[2] > s["base"] + 1 and (min(h[1], s["right"]) - max(h[0], s["left"])) > 4.0]
+            if hl_below:
+                limit = min(limit, min(hl_below) - below_ink - 0.5)
         if table_band:
             slot_w = max(1.0, s["right"] - s["left"])
             seps = [o.y0 for o in occ
@@ -644,14 +1064,18 @@ def add_extension(slots, units, occ, page_h):
             occ.append(r)
     return out
 
-def linked(a, b, pitch, jump=True):
+def linked(a, b, pitch, jump=True, hlines=None):
+    if hlines and _crosses_hline(a, b, hlines):
+        return False
     if a.get("u") is None and b.get("u") is not None and "after" in a:
         if b["u"] != a["after"]:
             return False
         return jump
     d = b["base"] - a["base"]
-    tol = 60 if (a.get("u") is not None and a.get("u") == b.get("u")) else 40
-    if 0.5 * pitch <= d <= 1.6 * pitch and abs(b["left"] - a["left"]) < tol: return True
+    if a.get("u") is not None and a.get("u") == b.get("u"):
+        if 0.5 * pitch <= d <= 1.6 * pitch and (abs(b["left"] - a["left"]) < 150 or min(a["right"], b["right"]) > max(a["left"], b["left"])):
+            return True
+    if 0.5 * pitch <= d <= 1.6 * pitch and abs(b["left"] - a["left"]) < 40: return True
     if jump and abs(d) > pitch and abs(b["left"] - a["left"]) > 40: return True
     return False
 
@@ -659,7 +1083,7 @@ def prose(u):
     return (u.get("pt") is not None and not u["bullet"] and u["align"] in ("left", "justify")
             and (len(u["lines"]) > 1 or u["lines"][0]["raw"].rstrip().endswith((".", "!", "?", "…"))))
 
-def can_lend(a, b):
+def can_lend(a, b, hlines=None):
     if (a.get("framed") or b.get("framed") or a["key"] != b["key"]
             or a.get("pt") is None or b.get("pt") is None
             or "#" in a["uid"] or "#" in b["uid"]
@@ -667,26 +1091,35 @@ def can_lend(a, b):
             or irregular_widths(a) or irregular_widths(b)
             or irregular_lefts(a) or irregular_lefts(b)):
         return False
+    if hlines:
+        sa = {"left": a["lines"][-1]["x0"], "right": a["lines"][-1]["x1"], "base": a["lines"][-1]["base"]}
+        sb = {"left": b["lines"][0]["x0"], "right": b["lines"][0]["x1"], "base": b["lines"][0]["base"]}
+        if _crosses_hline(sa, sb, hlines):
+            return False
     if a["bullet"] and b["bullet"]:
         return abs(a["hang"] - b["hang"]) < 1 and abs(a["lines"][0]["x0"] - b["lines"][0]["x0"]) < 3
     return prose(a) and prose(b)
 
 
-def flow_start(sl, pos, anchor, units, ui, pitch):
+def flow_start(sl, pos, anchor, units, ui, pitch, hlines=None):
     i = max(pos, anchor)
     while i > pos:
         prev, dest = sl[i-1], sl[anchor]
-        if (prev["u"] is None or not can_lend(units[prev["u"]], units[ui])
+        if (prev["u"] is None or not can_lend(units[prev["u"]], units[ui], hlines)
                 or abs(sl[i]["base"] - prev["base"] - pitch) > 0.6
                 or abs(dest["left"] - prev["left"]) > 3):
             break
         i -= 1
     return i
 
-def compact_line_bases(lines, pitch):
+def compact_line_bases(lines, pitch, hlines=None, units=None):
     for i in range(1, len(lines)):
         a, b = lines[i - 1], lines[i]
         if leader_unit(a["u"]) or leader_unit(b["u"]):
+            continue
+        if a["u"].get("framed") or b["u"].get("framed"):
+            continue
+        if b["u"] is not a["u"] and max((l.get("size") or 0 for l in b["u"]["lines"]), default=0) >= 13:
             continue
         if abs(a["slot"]["left"] - b["slot"]["left"]) > 15:
             continue
@@ -696,6 +1129,24 @@ def compact_line_bases(lines, pitch):
         gap = b["slot"]["base"] - a["slot"]["base"]
         if not (1.2 * pitch < gap <= 3.5 * pitch):
             continue
+        if hlines:
+            if _crosses_hline(a["slot"], b["slot"], hlines):
+                continue
+            if b["u"] is not a["u"]:
+                en_gap = b["u"]["lines"][0]["base"] - a["u"]["lines"][-1]["base"]
+                if gap <= en_gap + 0.5:
+                    continue
+            if units:
+                y_lo, y_hi = a["slot"]["base"] + 1.0, b["slot"]["base"] - 1.0
+                x_lo, x_hi = min(a["slot"]["left"], b["slot"]["left"]), max(a["slot"]["right"], b["slot"]["right"])
+                if any(
+                    v.get("pt") is None and any(
+                        y_lo < m["base"] < y_hi and m["x1"] > x_lo and m["x0"] < x_hi
+                        for m in v["lines"]
+                    )
+                    for v in units
+                ):
+                    continue
         dy = gap - pitch
         left0 = b["slot"]["left"]
         for j in range(i, len(lines)):
@@ -703,45 +1154,13 @@ def compact_line_bases(lines, pitch):
                 break
             if leader_unit(lines[j]["u"]):
                 break
+            if hlines and j > i and _crosses_hline(lines[j - 1]["slot"], lines[j]["slot"], hlines):
+                break
             s = dict(lines[j]["slot"])
             s["base"] -= dy
             lines[j]["slot"] = s
 
-_ink_extent_cache = {}
-
-def font_ink_extents(k, z):
-    """Mede acima/abaixo da baseline no TextWriter (ascender do File ≠ ink real)."""
-    key = (k, round(z, 2))
-    if key in _ink_extent_cache:
-        return _ink_extent_cache[key]
-    f = font_for(k)
-    doc = pymupdf.open()
-    page = doc.new_page(width=400, height=80)
-    tw = pymupdf.TextWriter(page.rect)
-    base = 50.0
-    tw.append((20, base), "ÁHÓJgypq", font=f, fontsize=z)
-    tw.write_text(page)
-    above = below = 0.0
-    for b in page.get_text("rawdict")["blocks"]:
-        if b.get("type") != 0:
-            continue
-        for line in b["lines"]:
-            for s in line["spans"]:
-                for c in s.get("chars") or []:
-                    if not (c.get("c") or "").strip():
-                        continue
-                    above = max(above, base - c["bbox"][1])
-                    below = max(below, c["bbox"][3] - base)
-    doc.close()
-    if above < 0.5:
-        above = f.ascender * z
-    if below < 0.1:
-        below = abs(f.descender) * z
-    _ink_extent_cache[key] = (above, below)
-    return above, below
-
 def center_short_display(lines):
-    """Display EN com várias linhas: se o PT usou menos, centra na faixa vertical EN."""
     groups = {}
     for ln in lines:
         groups.setdefault(ln["u"]["uid"], []).append(ln)
@@ -757,37 +1176,72 @@ def center_short_display(lines):
         dy = en_mid - pt_mid
         if abs(dy) < 0.25:
             continue
+        u["cell_centered"] = True
         for ln in lns:
             s = dict(ln["slot"])
             s["base"] += dy
             ln["slot"] = s
 
-def align_display_ink(lines):
-    """Alinha o centro óptico do display PT ao ink EN (faces substitutas diferem)."""
+def center_cell_blocks(lines, vlines, hlines, units, page_w, page_h):
+    if not (vlines and hlines):
+        return
     groups = {}
     for ln in lines:
         groups.setdefault(ln["u"]["uid"], []).append(ln)
     for lns in groups.values():
         u = lns[0]["u"]
-        if max(l.get("size") or 0 for l in u["lines"]) < 14:
+        if len(u.get("lines") or []) != 1:
             continue
-        boxes = [bb for l in u["lines"] for bb in l.get("bboxes") or []]
-        if not boxes:
+        l0 = u["lines"][0]
+        vl, vr = _enclosing_vcell(l0, vlines, page_w)
+        ht, hb = _enclosing_hcell(l0, hlines, page_h)
+        if vl is None or ht is None:
             continue
-        en_mid = (min(bb[1] for bb in boxes) + max(bb[3] for bb in boxes)) / 2
-        z = kparts(u["key"])[0] * lns[0]["meas"].s
-        above, below = font_ink_extents(u["key"], z)
-        pt_mid = (min(ln["slot"]["base"] for ln in lns) - above
-                  + max(ln["slot"]["base"] for ln in lns) + below) / 2
-        dy = en_mid - pt_mid
+        has_blanked_sib = any(
+            v is not u and v.get("pt") == ""
+            and any(
+                min(m["x1"], vr) - max(m["x0"], vl) > 2.0
+                and ht + 0.5 < m["base"] < hb - 0.5
+                for m in v["lines"]
+            )
+            for v in units
+        )
+        other_active = any(
+            v is not u and v.get("pt") != ""
+            and any(
+                min(m["x1"], vr) - max(m["x0"], vl) > 2.0
+                and ht + 0.5 < m["base"] < hb - 0.5
+                for m in v["lines"]
+            )
+            for v in units
+        )
+        if len(lns) == 1 and not has_blanked_sib:
+            if not u.get("cell_centered") and lns[0]["slot"].get("cell_wrap") and abs(lns[0]["slot"]["base"] - l0["base"]) > 0.25:
+                s = dict(lns[0]["slot"])
+                s["base"] = l0["base"]
+                lns[0]["slot"] = s
+            continue
+        if other_active:
+            continue
+        above_ink = l0["base"] - min(bb[1] for bb in l0["bboxes"])
+        below_ink = max(bb[3] for bb in l0["bboxes"]) - l0["base"]
+        sc = lns[0]["meas"].s
+        top_y = min(ln["slot"]["base"] for ln in lns) - above_ink * sc
+        bot_y = max(ln["slot"]["base"] for ln in lns) + below_ink * sc
+        dy = (ht + hb) / 2 - (top_y + bot_y) / 2
+        if top_y + dy < ht + 0.6:
+            dy = (ht + 0.6) - top_y
+        if bot_y + dy > hb - 0.6:
+            dy = (hb - 0.6) - bot_y
         if abs(dy) < 0.25:
             continue
+        u["cell_centered"] = True
         for ln in lns:
             s = dict(ln["slot"])
             s["base"] += dy
             ln["slot"] = s
 
-def layout_flow(units, idxs, slots_all, scale, pitch, anyjump=False):
+def layout_flow(units, idxs, slots_all, scale, pitch, anyjump=False, hlines=None, vlines=None, page_w=0, page_h=0):
     sl = [s for s in slots_all if s["u"] in idxs or (s["u"] is None and s.get("after") in idxs)]
     anchor = {}
     for i, s in enumerate(sl):
@@ -798,9 +1252,11 @@ def layout_flow(units, idxs, slots_all, scale, pitch, anyjump=False):
         u = units[ui]
         if u.get("pt") is None:
             pos = max(pos, anchor[ui] + len(u["lines"])); continue
-        start = flow_start(sl, pos, anchor[ui], units, ui, pitch)
+        if u["pt"] == "":
+            pos = max(pos, anchor[ui] + len(u["lines"])); continue
+        start = flow_start(sl, pos, anchor[ui], units, ui, pitch, hlines)
         if start >= len(sl): return None
-        if start > anchor[ui] and not linked(sl[start - 1], sl[start], pitch, anyjump):
+        if start > anchor[ui] and not linked(sl[start - 1], sl[start], pitch, anyjump, hlines):
             return None
         unit_sc = key_is_smallcaps(u["key"])
         meas = Meas(scale, u.get("track", 0) * scale, unit_sc, u.get("icons"),
@@ -811,10 +1267,10 @@ def layout_flow(units, idxs, slots_all, scale, pitch, anyjump=False):
         first = True
         while ws:
             if i >= len(sl): return None
-            if i > start and not linked(sl[i - 1], sl[i], pitch, anyjump or sl[i]["u"] == ui): return None
+            if i > start and not linked(sl[i - 1], sl[i], pitch, anyjump or sl[i]["u"] == ui, hlines): return None
             s = sl[i]
             owner = s["u"] if s["u"] is not None else s["after"]
-            if owner != ui and (is_leader or s["u"] is None or not can_lend(u, units[owner])):
+            if owner != ui and (is_leader or s["u"] is None or not can_lend(u, units[owner], hlines)):
                 return None
             off = (u["indent"] if first else 0) + (u["hang"] if (u["bullet"] and not first) else 0)
             if u["bullet"] and first: off = u["hang"]
@@ -879,15 +1335,15 @@ def layout_flow(units, idxs, slots_all, scale, pitch, anyjump=False):
         pos = i
     for ln in out:
         if ln["wsum"] > ln["avail"] + 1.5: return None
-    compact_line_bases(out, pitch)
+    compact_line_bases(out, pitch, hlines=hlines, units=units)
     center_short_display(out)
-    align_display_ink(out)
+    center_cell_blocks(out, vlines, hlines, units, page_w, page_h)
     return out
 
-def emergency(units, i, slots, pitch):
+def emergency(units, i, slots, pitch, hlines=None, vlines=None, page_w=0, page_h=0):
     """Último recurso: vagas próprias, incluindo apenas extensões já verificadas."""
     for sc in (.70, .65, .60):
-        r = layout_flow(units, [i], slots, sc, pitch)
+        r = layout_flow(units, [i], slots, sc, pitch, hlines=hlines, vlines=vlines, page_w=page_w, page_h=page_h)
         if r is not None: return r
     raise ValueError(f'EMERGENCIA FALHOU {units[i]["uid"]}: texto não cabe nas vagas seguras')
 
@@ -896,7 +1352,7 @@ def prepare_list_markers(page, lines):
     first = [ln for ln in lines if ln["first"] and ln["u"]["bullet"]]
     if not first: return
     spans = [s for b in page.get_text("dict", flags=0)["blocks"] for l in b["lines"]
-             for s in l["spans"] if s["font"].split("+")[-1].startswith("ZapfDingbats")]
+             for s in l["spans"] if s["font"].split("+")[-1].startswith(("ZapfDingbats", "IM_FELL_DW_Pica"))]
     for ln in first:
         u, dest = ln["u"], ln["slot"]
         l = u["lines"][0]
@@ -959,11 +1415,15 @@ def frame_offsets(lines, frames):
     return offsets
 
 
-def append_piece(tw, f, x, y, t, z, meas, k, wi=0):
+def append_piece(tw, f, x, y, t, z, meas, k, wi=0, strokes=None):
+    sp = stroke_for(k) if strokes is not None else None
+    ffile = FD + _font_file(k) if sp else None
     if meas.piece_sc(k):
         zz = z * meas.s * SC_FAKE
         for ci, ch in enumerate(t):
             tw.append((x, y), ch, font=f, fontsize=zz)
+            if sp:
+                strokes.append((x, y, ch, zz, ffile, sp))
             x += f.text_length(ch, zz)
             if ci < len(t) - 1:
                 x += meas.tr
@@ -971,11 +1431,15 @@ def append_piece(tw, f, x, y, t, z, meas, k, wi=0):
     if meas.tr:
         for ci, ch in enumerate(t):
             tw.append((x, y), ch, font=f, fontsize=z * meas.s)
+            if sp:
+                strokes.append((x, y, ch, z * meas.s, ffile, sp))
             x += f.text_length(ch, z * meas.s)
             if ci < len(t) - 1:
                 x += meas.tr
         return x
     tw.append((x, y), t, font=f, fontsize=z * meas.s)
+    if sp:
+        strokes.append((x, y, t, z * meas.s, ffile, sp))
     return x + f.text_length(t, z * meas.s)
 
 def draw_leader_line(page, ln, tws):
@@ -1005,6 +1469,7 @@ def draw_leader_line(page, ln, tws):
 
 def draw_lines(page, lines):
     tws = {}
+    strokes = []
     for ln in lines:
         u, meas, s = ln["u"], ln["meas"], ln["slot"]
         wds = ln["words"]
@@ -1030,9 +1495,22 @@ def draw_lines(page, lines):
                 z, col = kparts(k)
                 f = font_for(k)
                 tw = tws.setdefault(col, pymupdf.TextWriter(page.rect))
-                x = append_piece(tw, f, x, y, t, z, meas, k, wi)
+                x = append_piece(tw, f, x, y, t, z, meas, k, wi, strokes)
             if wi < len(wds) - 1:
                 x += meas.gap_w(u["key"], gaps[wi] if wi < len(gaps) else "letter") + extra
+    if strokes:
+        ftags = {}
+        for px, py, txt, zz, fpath, spec in strokes:
+            if fpath not in ftags:
+                tag = f"stk{len(ftags)}"
+                page.insert_font(fontname=tag, fontfile=fpath)
+                ftags[fpath] = tag
+            c = int(spec["color"], 16)
+            scol = ((c >> 16) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255)
+            page.insert_text(
+                (px, py), txt, fontsize=zz, fontname=ftags[fpath], color=scol,
+                border_width=float(spec.get("width", 0.09)), miter_limit=2, render_mode=1,
+            )
     for col, tw in tws.items():
         tw.write_text(page, color=col)
     # Sublinhado: a faixa original (fração da linha) vira a mesma fração do texto novo.
@@ -1182,15 +1660,17 @@ def measure_letterspace_gaps(page, u):
 def attach_letterspace_metrics(page, units, changed):
     for i in changed:
         u = units[i]
-        src = u.get("text") or ""
         pt = u.get("pt") or ""
-        if not (is_letterspaced_text(src) or is_letterspaced_text(pt)):
+        if not is_letterspaced_text(pt):
             continue
         lg, wg = measure_letterspace_gaps(page, u)
+        z, _ = kparts(u["key"])
         if lg is None:
-            z, _ = kparts(u["key"])
             lg = font_for(u["key"]).text_length(" ", z) + max(u.get("track") or 0, 0) * 2
             wg = lg * 2.75
+        elif z >= 24 and wg < 0.14 * z:
+            lg = max(lg, -0.01 * z)
+            wg = max(wg, 0.14 * z)
         u["letter_space"] = lg
         u["word_space"] = wg
 
@@ -1226,6 +1706,11 @@ def force_collateral_redraw(units, changed):
 
 def render_page(page, units, trans, report):
     if not units: return
+    pno = int(units[0]["uid"][1:4]) if re.match(r"^p\d{3}", units[0].get("uid", "")) else None
+    gutters = _page_gutters(pno)
+    if gutters is not None:
+        units, trans = _split_vrule_icon_units(units, trans)
+    vlines, hlines = _page_grid_lines(page) if gutters is not None else (None, None)
     changed = []
     for i, u in enumerate(units):
         pt = trans.get(u["uid"])
@@ -1239,6 +1724,7 @@ def render_page(page, units, trans, report):
             u["pt"] = pt; changed.append(i)
         u.pop("keep_marker_to", None)
         u.pop("framed", None)
+        u.pop("cell_centered", None)
     if not changed: return
     changed = force_collateral_redraw(units, changed)
     attach_letterspace_metrics(page, units, changed)
@@ -1255,7 +1741,8 @@ def render_page(page, units, trans, report):
             u["pitch"] = statistics.median(cand) if cand else u["lines"][0]["size"] * 1.4
     occ = free_rects(page, units)
     frames = flow_bands.framed_units(page, units)
-    original = build_slots(units, page.rect.width)
+    badges = _page_badges(page) if gutters is not None else None
+    original = build_slots(units, page.rect.width, vlines=vlines, badges=badges)
     for s in original:
         u = units[s["u"]]
         f = frames.get(u["uid"])
@@ -1267,7 +1754,101 @@ def render_page(page, units, trans, report):
             slack = min(.5,(f["x"]-f["boxes"][0].x1)/2,(f["boxes"][1].x0-f["r"])/2
                         ) if len(u["lines"])==1 and f["movable"] else 0
             s.update(left=f["x"]-slack,right=f["r"]+slack)
-    slots = add_extension(original, units, occ, page.rect.height)
+    # Títulos de 1 linha com subtítulo entre parênteses (ex.: Conhecimento de Bruxo (...))
+    # que teriam de encolher ≤0.77: quebra em 2 linhas se houver folga na coluna abaixo.
+    if gutters is not None and vlines is not None:
+        all_lines_flat = [(l, v) for v in units for l in v["lines"]]
+        extra_wrap_slots = []
+        for ui, u in enumerate(units):
+            pt = u.get("pt")
+            if not pt or len(u["lines"]) != 1 or " (" not in pt or not pt.rstrip().endswith(")"):
+                continue
+            l0 = u["lines"][0]
+            if l0.get("size", 0) < 13:
+                continue
+            if _enclosing_vcell(l0, vlines, page.rect.width)[0] is not None:
+                continue
+            mates = [m for m, v in all_lines_flat if v is not u and abs(m["base"] - l0["base"]) < 3.0]
+            if mates:
+                continue
+            s0 = next(t for t in original if t["u"] == ui)
+            unit_sc = key_is_smallcaps(u["key"])
+            meas_check = Meas(0.80, u.get("track", 0) * 0.80, unit_sc, u.get("icons"),
+                              u.get("letter_space"), u.get("word_space"))
+            ws_chk, gk_chk = words(pt, u["key"], caps=unit_sc)
+            nat_w = sum(meas_check.word_w(w) for w in ws_chk) + sum(meas_check.gap_w(u["key"], g) for g in gk_chk)
+            if nat_w <= (s0["right"] - s0["left"]) + 0.5:
+                continue
+            lead_dy = round(l0["size"] * 0.95, 2)
+            col_below_u = [j for j, v in enumerate(units) if j != ui and any(
+                m["base"] > l0["base"] + 2.0 and min(m["x1"], s0["right"]) > max(m["x0"], s0["left"])
+                for m in v["lines"]
+            )]
+            if not col_below_u:
+                continue
+            max_y = max(m["base"] for j in col_below_u for m in units[j]["lines"])
+            if max_y + lead_dy > page.rect.height - BOTTOM - 25:
+                continue
+            # Não empurra se houver filetes horizontais ou tabela logo abaixo na coluna
+            if any(h[2] > l0["base"] + 2.0 and h[2] < max_y and min(h[1], s0["right"]) > max(h[0], s0["left"]) for h in (hlines or [])):
+                continue
+            extra_wrap_slots.append({"u": None, "after": ui, "fam": u["key"],
+                                     "left": s0["left"], "right": s0["right"],
+                                     "base": s0["base"] + lead_dy, "full": False})
+            for j in col_below_u:
+                for t in original:
+                    if t["u"] == j:
+                        t["base"] += lead_dy
+                units[j]["cell_centered"] = True
+        # Títulos de 1 linha colados acima de tabela (ex.: Exemplos de Modificadores)
+        # que teriam de encolher ≤0.78: expande para cima em 2 linhas se houver folga.
+        for ui, u in enumerate(units):
+            pt = u.get("pt")
+            if not pt or len(u["lines"]) != 1 or any(w["after"] == ui for w in extra_wrap_slots):
+                continue
+            l0 = u["lines"][0]
+            sz = l0.get("size", 0)
+            if sz < 13 or _enclosing_vcell(l0, vlines, page.rect.width)[0] is not None:
+                continue
+            mates = [m for m, v in all_lines_flat if v is not u and abs(m["base"] - l0["base"]) < 3.0]
+            if mates:
+                continue
+            s0 = next(t for t in original if t["u"] == ui)
+            cb_h = _col_bounds(l0["x0"], l0["x1"], gutters, page.rect.width)
+            w_avail = (s0["right"] - s0["left"])
+            if cb_h is not None and u["align"] == "center":
+                w_avail = max(w_avail, cb_h[1] - cb_h[0])
+            unit_sc = key_is_smallcaps(u["key"])
+            meas_check = Meas(0.78, u.get("track", 0) * 0.78, unit_sc, u.get("icons"),
+                              u.get("letter_space"), u.get("word_space"))
+            ws_chk, gk_chk = words(pt, u["key"], caps=unit_sc)
+            nat_w = sum(meas_check.word_w(w) for w in ws_chk) + sum(meas_check.gap_w(u["key"], g) for g in gk_chk)
+            if nat_w <= w_avail + 0.5:
+                continue
+            hl_below = [h[2] for h in (hlines or []) if 0 < h[2] - l0["base"] <= 10.0
+                        and min(h[1], s0["right"]) > max(h[0], s0["left"])]
+            if not hl_below:
+                continue
+            if l0["base"] - sz * 1.9 < 58.0:
+                continue
+            if any(v is not u and l0["base"] - 2.3 * sz <= m["base"] < l0["base"] - 1.0
+                   and min(m["x1"], s0["right"]) > max(m["x0"], s0["left"])
+                   for m, v in all_lines_flat):
+                continue
+            if cb_h is not None and u["align"] == "center":
+                s0["left"], s0["right"] = cb_h[0], cb_h[1]
+            lead_up = round(sz * 0.96, 2)
+            orig_base = l0["base"]
+            s0["base"] = orig_base - lead_up
+            u["cell_centered"] = True
+            extra_wrap_slots.append({"u": None, "after": ui, "fam": u["key"],
+                                     "left": s0["left"], "right": s0["right"],
+                                     "base": orig_base, "full": False})
+        if extra_wrap_slots:
+            for ws_new in extra_wrap_slots:
+                idx_pos = max(k for k, t in enumerate(original) if t["u"] == ws_new["after"])
+                original.insert(idx_pos + 1, ws_new)
+    slots = add_extension(original, units, occ, page.rect.height, vlines=vlines, hlines=hlines)
     # fluxos: unidades da mesma família tipográfica
     flows = []
     for i, u in enumerate(units):
@@ -1291,7 +1872,7 @@ def render_page(page, units, trans, report):
             first.setdefault(s_["u"], s_); lastsl[s_["u"]] = s_
         segs = []
         for i in fl:
-            if segs and linked(lastsl[segs[-1][-1]], first[i], pitch, False):
+            if segs and linked(lastsl[segs[-1][-1]], first[i], pitch, False, hlines):
                 segs[-1].append(i)
             else:
                 segs.append([i])
@@ -1302,9 +1883,15 @@ def render_page(page, units, trans, report):
             # seguinte). Célula de tabela: preferir a faixa estendida na mesma
             # escala — senão a escada SC encolhe a última linha sem usar a banda.
             table = any(compact_table_cell(units[i], units) for i in group)
-            pools = (slots, original) if table else (original, slots)
+            has_cell_wrap = bool(vlines and hlines and any(
+                s_.get("cell_wrap") and (s_.get("u") in group or s_.get("after") in group)
+                for s_ in slots
+            ))
+            pools = (slots, original) if (table or has_cell_wrap) else (original, slots)
             for pool in pools:
-                result = layout_flow(units, group, pool, sc, pitch, anyjump=anyjump)
+                result = layout_flow(units, group, pool, sc, pitch, anyjump=anyjump,
+                                     hlines=hlines, vlines=vlines,
+                                     page_w=page.rect.width, page_h=page.rect.height)
                 if result is not None: return result
             return None
 
@@ -1332,7 +1919,8 @@ def render_page(page, units, trans, report):
                 used = 0.70; res = []
                 for i in seg:
                     if units[i]["pt"] is not None:
-                        res.extend(emergency(units, i, slots, pitch))
+                        res.extend(emergency(units, i, slots, pitch, hlines=hlines, vlines=vlines,
+                                             page_w=page.rect.width, page_h=page.rect.height))
                 report.append((page.number + 1, units[seg[0]]["uid"], "NÃO COUBE"))
             elif used < 0.95:
                 report.append((page.number + 1, units[seg[0]]["uid"], f"escala {used:.2f}"))
