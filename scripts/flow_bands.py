@@ -254,7 +254,7 @@ def pack(page, units, lines, frames):
             if below:
                 nxt = min(below, key=lambda c: c["top"])
                 if (nxt["top"] - b["end"] <= 1.6 * max(u["pitch"], nxt["u"]["pitch"])
-                        and (not nxt["single"] or nxt["u"]["uid"] in pinned or not nxt["ls"])):
+                        and (not nxt["single"] or nxt["u"]["uid"] in pinned or not nxt["ls"] or "#" in nxt["u"]["uid"])):
                     continue  # never detach a heading from its pinned/multi-column body
         above = [a for a in bands if a["end"]<b["top"]-.5 and min(a["r"],b["r"])>max(a["x"],b["x"])]
         if not above:

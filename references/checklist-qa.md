@@ -9,6 +9,14 @@ Critérios alinhados a `fidelidade-diagramacao.md` (mesmos alvos, forma de checa
 - [ ] Os termos novos entraram no glossário (com `fonte:` / `não usar:` se couber).
 - [ ] Cada povo/lugar do glossário aparece numa só forma PT (ex.: qualificativo completo de forma consistente no corpo).
 
+## Revisão visual EN vs. PT (piloto e lotes)
+- [ ] Gerar pares a 150 DPI com `sheets.py <pdf> compare A B --out .work/qa-...` (ou `--lado-a-lado` para `cmp_pNNN.png`).
+- [ ] Revisar cada página comparando a imagem EN com a PT, de preferência em revisão separada de quem traduziu ou editou, registrando `PASS` ou `FAIL`.
+- [ ] **BLOQUEANTE** (exige correção e nova rodada): sobreposição de texto, corte ou sumiço de texto, invasão de borda/grade/arte, erro de glossário ou número, desalinhamento evidente frente ao EN, parágrafo de corpo visivelmente menor que o EN (`escala ≤ 0,92`) ou buraco vertical anormal (`hole` no `audit_flow.py`).
+- [ ] **MENOR** (registrar sem travar a entrega): detalhe estético leve que não prejudica leitura nem alinhamento (ex.: hífen isolado aceitável).
+- [ ] No piloto, repetir correção e nova verificação até 100% `PASS` antes de abrir o livro completo.
+- [ ] Após montar o PDF final, conferir visualmente as páginas especiais (capa, mapas, contracapa) e apagar `.work/qa-*`.
+
 ## Varredura final (miniaturas)
 - [ ] Texto dentro das margens e das páginas certas.
 - [ ] Tabelas: cada linha e a coluna de números no próprio retângulo.

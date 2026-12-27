@@ -1,10 +1,11 @@
 """Extrai parágrafos (unidades) por página, guardando cada linha original como 'vaga'.
-Uso: extract.py PRIMEIRA ULTIMA [--quiet]
-Grava data/pNNN.json e imprime 'uid: texto' para tradução."""
+Uso: extract.py PRIMEIRA ULTIMA [--quiet] [--export-source]
+Grava data/pNNN.json e imprime 'uid: texto' para tradução.
+Com --export-source, também grava source/pNNN.txt com as unidades de cada página."""
 import sys, json, os, re, statistics
 import pymupdf
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from conf import SRC, DATA, FAMILIES, KEEP, GUTTERS
+from conf import SRC, DATA, SOURCE, FAMILIES, KEEP, GUTTERS
 import inline_art
 
 os.makedirs(DATA, exist_ok=True)
@@ -368,10 +369,16 @@ def process(page, pno):
 if __name__ == "__main__":
     a, b = int(sys.argv[1]), int(sys.argv[2])
     quiet = "--quiet" in sys.argv
+    export_source = "--export-source" in sys.argv
+    if export_source:
+        os.makedirs(SOURCE, exist_ok=True)
     doc = pymupdf.open(SRC)
     for pno in range(a, b + 1):
         units = process(doc[pno - 1], pno)
         json.dump(units, open(os.path.join(DATA, f"p{pno:03d}.json"), "w", encoding="utf-8"), ensure_ascii=False)
+        if export_source and units:
+            with open(os.path.join(SOURCE, f"p{pno:03d}.txt"), "w", encoding="utf-8") as sf:
+                sf.write("".join(f'{u["uid"]}: {u["text"]}\n' for u in units))
         if not quiet:
             print(f"#### PÁGINA {pno}")
             for u in units:

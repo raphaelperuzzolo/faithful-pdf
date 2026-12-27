@@ -337,13 +337,67 @@ def body_widths(ws):
         return ws[:-1]
     return ws
 
+def _first_line_indent(u):
+    L = u.get("lines") or []
+    if len(L) < 2 or u.get("bullet"):
+        return False
+    ind = L[0]["x0"] - L[1]["x0"]
+    if not (3.0 < ind < 45.0) or abs(L[1]["base"] - L[0]["base"]) >= 3 * L[0]["size"]:
+        return False
+    same_col = [l for l in L[1:] if abs(l["x0"] - L[1]["x0"]) < 45]
+    if not same_col or any(abs(l["x0"] - L[1]["x0"]) > 4.0 for l in same_col):
+        return False
+    max_r = max(l["x1"] for l in same_col)
+    return L[0]["x1"] >= max_r - 16.0 or len(same_col) == 1
+
+def _hanging_indent(u):
+    L = u.get("lines") or []
+    if len(L) < 2:
+        return False
+    hang = L[1]["x0"] - L[0]["x0"]
+    if not (3.0 < hang < 30.0) or abs(L[1]["base"] - L[0]["base"]) >= 3 * L[0]["size"]:
+        return False
+    same_col = [l for l in L[1:] if abs(l["x0"] - L[1]["x0"]) < 45]
+    if not same_col or any(abs(l["x0"] - L[1]["x0"]) > 4.0 for l in same_col):
+        return False
+    max_r = max(l["x1"] for l in same_col)
+    return L[0]["x1"] >= max_r - 16.0
+
 def irregular_widths(u):
-    body = body_widths(line_widths(u))
-    return len(body) >= 2 and max(body) - min(body) > 24
+    L = u.get("lines") or []
+    if len(L) < 2:
+        return False
+    fi = _first_line_indent(u)
+    hi = _hanging_indent(u)
+    if len(L) == 2:
+        w0 = (L[0]["x1"] - L[1]["x0"]) if (fi or hi) else (L[0]["x1"] - L[0]["x0"])
+        w1 = L[1]["x1"] - L[1]["x0"]
+        return (w1 - w0) > 24
+    if abs(L[-1]["x0"] - L[-2]["x0"]) <= 4 or L[-1]["x1"] <= max(l["x1"] for l in L[:-1]) + 2:
+        non_last = L[:-1]
+    else:
+        non_last = L
+    if len(non_last) < 2:
+        return False
+    w_eff = [l["x1"] - l["x0"] for l in non_last]
+    if fi or hi:
+        w_eff[0] = non_last[0]["x1"] - non_last[1]["x0"]
+    return (max(w_eff) - min(w_eff)) > 24
 
 def irregular_lefts(u):
-    lefts = [l["x0"] for l in u.get("lines") or []]
-    return len(lefts) >= 2 and max(lefts) - min(lefts) > 8
+    L = u.get("lines") or []
+    if len(L) < 2:
+        return False
+    fi = _first_line_indent(u)
+    hi = _hanging_indent(u)
+    groups = []
+    for idx, l in enumerate(L):
+        x0 = L[1]["x0"] if (idx == 0 and (fi or hi)) else l["x0"]
+        if not groups or (l["base"] < groups[-1][-1][1] - 5 and abs(x0 - groups[-1][0][0]) > 60):
+            groups.append([(x0, l["base"])])
+        else:
+            groups[-1].append((x0, l["base"]))
+    return any(len(g) >= 2 and (max(x for x, _ in g) - min(x for x, _ in g)) > 8 for g in groups)
 
 def dual_band_headers(u):
     """Duas faixas/colunas no mesmo uid (ex. PLAYER OPTIONS | APPENDICES)."""
@@ -725,7 +779,7 @@ def build_slots(units, page_w, vlines=None, badges=None):
             lim = min(lim, page_w * 0.488)
         else:
             lim = min(lim, page_w - 30)
-        mates = [m for m, v in allL if v is not u and abs(m["base"] - l["base"]) < 1.5]
+        mates = [m for m, v in allL if v is not u and v.get("pt") != "" and abs(m["base"] - l["base"]) < 1.5]
         dmin = min([abs(cx - (m["x0"] + m["x1"]) / 2) for m in mates] or [1e9])
         if mates and dmin >= 90 and all(m["x1"] - m["x0"] < 30 for m in mates):
             right_m = [m["x0"] for m in mates if m["x0"] > l["x1"]]
@@ -1025,10 +1079,6 @@ def add_extension(slots, units, occ, page_h, vlines=None, hlines=None):
         table_band = compact_table_cell(u, units)
         below = [l["base"] for v in units if v is not u for l in v["lines"]
                  if l["x1"] > s["left"] and l["x0"] < s["right"] and l["base"] > s["base"] + 2]
-        if below:
-            gap = min(below) - s["base"]
-            if not table_band and gap > 1.6 * p:
-                continue
         base = s["base"]
         limit = page_h - BOTTOM
         if hlines:
@@ -1045,23 +1095,32 @@ def add_extension(slots, units, occ, page_h, vlines=None, hlines=None):
                 limit = min(limit, min(seps) - below_ink - 0.15)
             if below and (min(below) - s["base"]) <= 5.5 * p:
                 limit = min(limit, min(below) - 0.55 * p)
+            extra = 3
         else:
-            edge = min((o.y0 for o in occ if s["base"] < o.y0 and o.x1 > s["left"] and o.x0 < s["right"]),
+            edge = min((o.y0 for o in occ if s["base"] + below_ink + 0.5 < o.y0 and o.x1 > s["left"] and o.x0 < s["right"]),
                        default=limit)
             if edge < limit - 0.5 * p:
-                continue
-            limit = min(edge, limit)
+                limit = min(limit, edge - 0.45 * p)
             if below:
-                limit = min(limit, min(below) - 0.5 * p)
-        extra = 3 if table_band else 2
+                gap = min(below) - s["base"]
+                if gap <= 1.6 * p:
+                    limit = min(limit, min(below) - 0.5 * p)
+                else:
+                    limit = min(limit, min(below) - above_ink - 0.5 * p)
+            free_lines = int((limit - (s["base"] + below_ink)) / max(p, 1.0))
+            if free_lines < 1:
+                continue
+            extra = min(4 if not below else 2, free_lines)
+        prev_base = s["base"]
         for _ in range(extra):
             base += p
-            r = pymupdf.Rect(s["left"], base - above_ink, s["right"], base + below_ink)
+            r = pymupdf.Rect(s["left"], max(base - above_ink, prev_base + below_ink + 0.5), s["right"], base + below_ink)
             if r.y1 > limit - 0.1 or extension_blocked(r, occ, table_band):
                 break
             out.append({"u": None, "after": s["u"], "fam": u["key"], "left": s["left"],
                         "right": s["right"], "base": base, "full": False})
             occ.append(r)
+            prev_base = base
     return out
 
 def linked(a, b, pitch, jump=True, hlines=None):
@@ -1084,7 +1143,13 @@ def prose(u):
             and (len(u["lines"]) > 1 or u["lines"][0]["raw"].rstrip().endswith((".", "!", "?", "…"))))
 
 def can_lend(a, b, hlines=None):
-    if (a.get("framed") or b.get("framed") or a["key"] != b["key"]
+    same_style_group = (
+        a["key"] == b["key"]
+        or (same_family(a["key"], b["key"])
+            and abs(a["lines"][0]["size"] - b["lines"][0]["size"]) < 0.5
+            and a["key"].split("|")[-1] == b["key"].split("|")[-1])
+    )
+    if (a.get("framed") or b.get("framed") or not same_style_group
             or a.get("pt") is None or b.get("pt") is None
             or "#" in a["uid"] or "#" in b["uid"]
             or leader_unit(a) or leader_unit(b)
@@ -1905,7 +1970,7 @@ def render_page(page, units, trans, report):
             seg_res.append((seg, res, used))
         worst = min([u_ if u_ else 0 for _, _, u_ in seg_res] or [1])
         whole = None
-        if worst < 0.94 and len(seg_res) > 1:
+        if worst < 0.94 and len(seg_res) > 1 and gutters is None:
             for sc in SC:
                 if sc <= worst: break
                 r = fit(fl, sc, anyjump=True)

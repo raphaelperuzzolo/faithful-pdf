@@ -12,6 +12,7 @@ SRC = path("source_pdf")
 W = P
 DATA = os.path.join(P, "data")
 TRANS = os.path.join(P, "trans")
+SOURCE = os.path.join(P, "source")
 FD = path("fonts_dir", "fonts").rstrip("/") + "/"
 FAMILIES = tuple(C.get("families", []))
 FONTMAP = [tuple(x) for x in C.get("fontmap", [])]

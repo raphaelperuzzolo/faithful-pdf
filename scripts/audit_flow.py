@@ -1,5 +1,5 @@
 """Compare printed unit geometry, not renderer intentions. Run in the book project:
-python scripts/audit_flow.py FIRST LAST OUTPUT.pdf [--all] [--json FILE]
+python scripts/audit_flow.py FIRST LAST OUTPUT.pdf [--all] [--json FILE] [--full-pdf]
 """
 import argparse
 import json
@@ -218,6 +218,7 @@ def audit_page(en, pt, units, tr):
                          text_dx=[round(l-left,3),round(r-right,3)],text_dy=round(out[0][0]-part[0][0],3)))
     centers = []
     mid = en.rect.width / 2
+    vlines, _ = render._page_grid_lines(en)
     # unidades completas da página (eixo de coluna)
     page_units = [b[0] for b in bands]
     for u, part, out in bands:
@@ -230,28 +231,48 @@ def audit_page(en, pt, units, tr):
         box_w = box[0]["x1"] - box[0]["x0"]
         en_cx = statistics.mean((l[1] + l[2]) / 2 for l in part)
         pt_cx = statistics.mean((p[1] + p[2]) / 2 for p in out)
+        vl, vr = render._enclosing_vcell(u["lines"][0], vlines, en.rect.width) if u.get("lines") else (None, None)
+        cell_ax = (vl + vr) / 2 if (vl is not None and vr is not None) else None
+        if cell_ax is not None:
+            en_x0 = min(l[1] for l in part)
+            en_x1 = max(l[2] for l in part)
+            if u.get("align") != "center" and (en_x0 - vl) < 6.0 and (vr - en_x1) > (en_x0 - vl) + 6.0:
+                continue
         centered = (u.get("align") == "center" or col_ax is not None or (
             on_page and box_w > en.rect.width * 0.4 and abs(en_cx - mid) <= 18))
         if not centered or render.shaped_block(u) or render.dual_band_headers(u):
             continue
         if abs(min(p[1] for p in out) - min(l[1] for l in part)) < 2.5 and col_ax is None:
             continue
-        axis = mid if abs(en_cx - mid) <= 8 else (col_ax if col_ax is not None else en_cx)
+        if cell_ax is not None:
+            axis = cell_ax
+            if abs(en_cx - axis) >= 4.5:
+                axis = en_cx
+        elif abs(en_cx - mid) <= 8:
+            axis = mid
+        else:
+            axis = col_ax if col_ax is not None else en_cx
+            if abs(en_cx - axis) >= 4.5:
+                axis = en_cx
         centers.append(dict(uid=u["uid"], en_cx=round(en_cx, 2), pt_cx=round(pt_cx, 2),
                             axis=round(axis, 2), drift=round(abs(pt_cx - axis), 2)))
     return pairs, pads, centers
 
 
-def scan(first,last,path):
+def scan(first, last, path, full_pdf=False):
     result = {}
     with pdf.open(render.SRC) as src, pdf.open(path) as out:
-        if len(out) != last-first+1:
-            raise ValueError("OUTPUT.pdf must contain exactly FIRST..LAST")
-        for n in range(first,last+1):
+        if not full_pdf and len(out) == last - first + 1:
+            offset = first
+        elif len(out) == len(src) or (full_pdf and len(out) >= last):
+            offset = 1
+        else:
+            raise ValueError("OUTPUT.pdf must contain FIRST..LAST or match full source_pdf page count (use --full-pdf for 1-based indexing)")
+        for n in range(first, last + 1):
             us = json.loads((Path(render.W)/f"data/p{n:03}.json").read_text(encoding="utf-8"))
             tr = render.load_trans(n)
             pw = src[n-1].rect.width
-            pairs,pads,centers = audit_page(src[n-1],out[n-first],render.split_units(us,tr,page_w=pw),tr)
+            pairs, pads, centers = audit_page(src[n-1], out[n-offset], render.split_units(us, tr, page_w=pw), tr)
             result[n] = dict(pairs=pairs, pads=pads, centers=centers)
     return result
 
@@ -261,8 +282,9 @@ if __name__ == "__main__":
     cli.add_argument("first",type=int); cli.add_argument("last",type=int); cli.add_argument("pdf")
     cli.add_argument("--all",action="store_true"); cli.add_argument("--json",type=Path)
     cli.add_argument("--strict",action="store_true",help="also fail on surplus before immovable table cells")
+    cli.add_argument("--full-pdf",action="store_true",help="index OUTPUT.pdf 1-based (full assembled PDF)")
     args = cli.parse_args()
-    result = scan(args.first,args.last,args.pdf)
+    result = scan(args.first, args.last, args.pdf, full_pdf=args.full_pdf)
     bad = 0
     for n,page in result.items():
         print(f'p{n:03}: {len(page["pairs"])} pairs, {len(page["pads"])} framed units')
@@ -273,6 +295,10 @@ if __name__ == "__main__":
             bad += overflow and pushed and (k["flow"] or framed_edge) and (args.strict or not k["fixed_grid"])
             if args.all or (overflow and pushed):
                 print("  gap",k)
+            elif (not k["fixed_grid"] and k["en"] <= 4.5 * k["pitch"]
+                  and k["pt"] - k["en"] >= 1.8 * k["pitch"]):
+                print("  hole", dict(a=k["a"], b=k["b"], en=k["en"], pt=k["pt"],
+                                     extra=round(k["pt"] - k["en"], 2), pitch=k["pitch"]))
         for k in page["pads"]:
             bad += max(abs(x-y) for x,y in zip(k["en"],k["pt"]))>8
             print("  pad",k)

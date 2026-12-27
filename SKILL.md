@@ -68,6 +68,7 @@ Scripts: `tempfile` + `os.remove` (como `assemble.py` no miolo).
 | `bullet_key` | não | estilo reserva para bullets |
 | `keep_fonts` | não | fontes que nunca se traduzem |
 | `side_margin`, `bottom_margin` | não | limites de emergência (padrão 45 / 55) |
+| `column_gutters` | não | `{"even": [...], "odd": [...], "pages": {"N": [...]}}`: calhas verticais para separar colunas com vão estreito |
 | `output_title` | não | metadado de título do PDF final |
 
 Modelo: `templates/exemplo-project.json` e `references/exemplo-project.json`.
@@ -107,9 +108,11 @@ Bloqueios só — nível esperado antes de traduzir.
 
 ### Fase B — Extração
 ```
-cd "$BOOK_PROJECT" && python "$SK/scripts/extract.py" PRIMEIRA ULTIMA --quiet
+cd "$BOOK_PROJECT" && python "$SK/scripts/extract.py" PRIMEIRA ULTIMA --quiet --export-source
 ```
-Windows: `python` (não `python -I`). Grava `data/pNNN.json` + `styles.json`.
+Windows: `python` (não `python -I`). Grava `data/pNNN.json` + `styles.json` e, com
+`--export-source` (opcional, também disponível em `show.py`), grava `source/pNNN.txt`
+pareado com `trans/pNNN.txt`.
 **Extraia uma vez** — reextrair muda ids e quebra `trans/`. Depois do extract:
 completar `smallcaps` / `smallcaps_fonts` para rótulos que o livro desenha em versalete.
 
@@ -123,11 +126,17 @@ python "$SK/scripts/show.py" A B --pendentes
 python "$SK/scripts/audit_trans.py" A B --json "$SK/.work/audit-trans-piloto.json"
 python "$SK/scripts/render.py" A B "$SK/.work/piloto.pdf"
 python "$SK/scripts/audit_flow.py" A B "$SK/.work/piloto.pdf"
+python "$SK/scripts/sheets.py" "$SK/.work/piloto.pdf" compare A B --out "$SK/.work/qa-piloto"
 ```
 
 Corrigir erros duros de `audit_trans` (`conflito`, `en_sobrando`, `forma_errada`,
 `numero`) **antes** de seguir. Avisos (`falta_pt`, `pendente`) olho humano.
-Conferir `references/fidelidade-diagramacao.md` + `checklist-qa.md` no piloto.
+Conferir `references/fidelidade-diagramacao.md` + `checklist-qa.md` no piloto em
+loop fechado de QA visual (de preferência em revisão separada de quem traduziu/editou):
+comparar cada par `en_pNNN.png` / `pt_pNNN.png` a 150 DPI (ou `cmp_pNNN.png` com
+`--lado-a-lado`), classificar achados em `BLOQUEANTE` (sobreposição, corte, invasão
+de grade/margem, erro de termo ou número) ou `MENOR`, corrigir os bloqueantes e
+revalidar até 100% `PASS` antes de abrir os lotes. Apagar `.work/qa-piloto` ao terminar.
 
 ### Fase D — Lotes (~6 páginas)
 Repetir até cobrir `pages` do `project.json`:
@@ -141,12 +150,16 @@ Repetir até cobrir `pages` do `project.json`:
 4. `python "$SK/scripts/render.py" A B "$SK/.work/lote-A-B.pdf"`
 5. Relatório do render (seção 4); unificar termos novos no glossário
 6. `python "$SK/scripts/audit_flow.py" A B "$SK/.work/lote-A-B.pdf"`
-7. Se o texto mudou depois do render: `audit_trans` outra vez, depois rerender
+7. Conferir visualmente com `sheets.py "$SK/.work/lote-A-B.pdf" compare A B --out "$SK/.work/qa-lotes"` (mesmo critério `BLOQUEANTE`/`MENOR` do piloto; apagar ao fechar o lote)
+8. Se o texto mudou depois do render: `audit_trans` outra vez, depois rerender e revalidar as páginas afetadas
+
+Em livros longos ou densos, rodar `render.py` e `audit_flow.py` com timeout por página
+(ex.: 45 s) para detectar travamento ou loop cedo.
 
 ### Fase E — Revisão visual (livro ou bloco grande)
-- `sheets.py` — miniaturas / zoom
+- `sheets.py ... compare` (pares EN vs. PT a 150 DPI ou `--lado-a-lado`) e `folha`/`zoom`
 - `references/checklist-qa.md` (inclui gate de `audit_trans`)
-- `audit_flow` em páginas críticas (abertura, ficha, tabela densa)
+- `audit_flow` em páginas críticas ou no PDF montado inteiro (`--full-pdf`, ou automático quando o PDF tem o mesmo nº de páginas do original)
 - Varredura final: `audit_trans.py` em **todas** as páginas do projeto
 
 ### Fase F — Entrega
@@ -157,8 +170,10 @@ python "$SK/scripts/audit_trans.py" PRIMEIRA ULTIMA --json "$SK/.work/audit-tran
 python "$SK/scripts/assemble.py" "entrega/Titulo - IDIOMA.pdf"
 ```
 
-Miolo em tempfile (apagado). Resumo ao usuário: o que ficou no original, escalas,
-fontes, e se `audit_trans`/`audit_flow` passaram.
+Conferir visualmente no PDF final montado as páginas especiais (capa, mapas,
+contracapa) e eventuais correções pontuais antes de apagar `.work/qa-*`. Miolo em
+tempfile (apagado). Resumo ao usuário: o que ficou no original, escalas, fontes, e
+se `audit_trans`/`audit_flow` passaram.
 
 ## 4. Relatório do render
 
@@ -173,8 +188,10 @@ fontes, e se `audit_trans`/`audit_flow` passaram.
 
 Encaixe (nesta ordem): **faixa vertical da célula** (também na última linha da
 coluna de ganchos/tabela) → escala leve → **prosa mais densa** (sinônimos curtos,
-menos hedgers) mantendo gancho, nomes, consequência e números. `uid#n` quando o
-extract misturou linhas.
+menos hedgers) mantendo gancho, nomes, consequência e números. Não resumir demais
+parágrafos de corpo: texto PT muito mais curto que o EN abre buracos verticais
+até o próximo título ou parágrafo. Conferir os avisos `hole` de `audit_flow.py` e
+escalas `≤ 0,92` em corpo de texto. `uid#n` quando o extract misturou linhas.
 
 ## 5. Motor — fidelidade
 
